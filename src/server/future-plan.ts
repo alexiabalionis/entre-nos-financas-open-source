@@ -260,6 +260,140 @@ async function readSeriesAndItems(
   };
 }
 
+type BillsDetail = Awaited<ReturnType<typeof readBillsDetailed>>;
+type CardBill = CardFuture["bills"][number];
+type CardLabels = {
+  nameOfLine: (l: BillsDetail["lines"][number]) => string;
+  categoryOfLine: (l: BillsDetail["lines"][number]) => string;
+  labelOf: (key: string) => string;
+  categoryOf: (key: string) => string | undefined;
+};
+
+// Recorrente que é parcelamento (seguro em 12x): o extrato traz "06/12".
+// A última cobrança é o mês dessa linha + (n − k); depois dela a série não cobra.
+function lastCharge(estimateTexts: BillsDetail["estimateTexts"], card: string, match: string): string | null {
+  const want = chargeText(match);
+  let last: string | null = null;
+  for (const [key, texts] of estimateTexts) {
+    const [c, month] = key.split("|");
+    if (c !== card) continue;
+    for (const t of texts) {
+      const end = installmentEnd(t, want, month);
+      if (end !== null && (last === null || end > last)) last = end;
+    }
+  }
+  return last;
+}
+
+// Mês da última parcela de um texto de extrato "k/n" que casa com a série.
+function installmentEnd(text: string, want: string, month: string): string | null {
+  if (!chargeText(text).includes(want)) return null;
+  const m = /(\d{1,2})\s*\/\s*(\d{1,2})/.exec(text);
+  if (!m) return null;
+  const k = Number(m[1]);
+  const n = Number(m[2]);
+  if (k < 1 || n < 2 || k > n) return null;
+  return shiftMonth(month, n - k);
+}
+
+// Parcelas do cartão: as derivadas (futuras) e as já lançadas, agrupadas pela série.
+function cardInstallments(detail: BillsDetail, card: string, months: string[], labels: CardLabels): CardInstallment[] {
+  const horizon = new Set(months);
+  const rows: Omit<CardInstallment, "lastMonth">[] = [];
+  const lastOf = new Map<string, string>();
+  const track = (key: string, month: string) => {
+    if (!lastOf.has(key) || lastOf.get(key)! < month) lastOf.set(key, month);
+  };
+  const seriesOf = (line: BillsDetail["lines"][number]) =>
+    detail.series.find((s) => s.card === card && s.key.startsWith(`inst:${card}:${line.purchaseDate ?? line.id}:${line.n}:${line.merchant}:`));
+  for (const s of detail.series.filter((x) => x.card === card)) {
+    const n = Number(s.key.split(":")[3]);
+    const label = labels.labelOf(s.key);
+    const category = labels.categoryOf(s.key);
+    for (const d of s.derived) {
+      track(s.key, d.dueMonth);
+      // Parcelas depois do horizonte entram: contam como compromisso futuro.
+      if (d.dueMonth >= months[0])
+        rows.push({ key: s.key, label, cents: d.cents, k: d.k, n, month: d.dueMonth, ...(category ? { category } : {}) });
+    }
+  }
+  for (const l of detail.lines.filter((x) => x.card === card && x.month)) {
+    const key = seriesOf(l)?.key ?? `obs:${l.id}`;
+    track(key, l.month!);
+    if (horizon.has(l.month!))
+      rows.push({ key, label: labels.nameOfLine(l), cents: l.cents, k: l.k, n: l.n, month: l.month!, category: labels.categoryOfLine(l) });
+  }
+  return rows
+    .map((r) => ({ ...r, lastMonth: lastOf.get(r.key) ?? r.month }))
+    .sort((a, b) => a.month.localeCompare(b.month) || a.k - b.k || a.key.localeCompare(b.key));
+}
+
+// Total de uma fatura no mês: o valor do banco ou manual, ou a estimativa pelas
+// compras lançadas mais o recorrente que ainda não apareceu no ciclo.
+function billTotal(
+  b: BillsDetail["bills"][number],
+  total: bigint,
+  ofMonth: CardRecurring[],
+  postedTexts: string[],
+  isCurrentMonth: boolean,
+): bigint {
+  const recurringSum = ofMonth.reduce((s, r) => s + r.cents, 0n);
+  if (b.bankTotal !== null || b.manual !== null) {
+    // Valor da fatura informado (banco ou manual): os recorrentes já estão
+    // dentro; só o que passa dele entra.
+    return recurringSum > total ? recurringSum : total;
+  }
+  // No mês atual, só o que já foi lançado (decisão da pessoa).
+  if (isCurrentMonth) return total;
+  const pending = ofMonth
+    .filter((r) => !postedTexts.some((t) => t.includes(chargeText(r.match))))
+    .reduce((s, r) => s + r.cents, 0n);
+  return total + pending;
+}
+
+function cardBills(
+  detail: BillsDetail,
+  ctx: {
+    card: string;
+    months: string[];
+    today: string;
+    recurring: CardRecurring[];
+    leftoverCategoriesByKey: Map<string, Map<string, bigint>>;
+  },
+): CardBill[] {
+  const { card, months, today, recurring, leftoverCategoriesByKey } = ctx;
+  const horizon = new Set(months);
+  const bills: CardBill[] = detail.bills
+    .filter((b) => b.card === card && horizon.has(b.dueMonth))
+    .map((b) => {
+      const flows = reconcileBill(b, today);
+      const total = flows.reduce((s, f) => s + f.cons.cents, 0n);
+      const texts = (detail.estimateTexts.get(`${card}|${b.dueMonth}`) ?? []).map(chargeText);
+      const ofMonth = recurring.filter((r) => r.month === b.dueMonth);
+      const quality: Quality = flows[0]?.quality ?? "estimated";
+      const leftover = leftoverCategoriesByKey.get(`${card}|${b.dueMonth}`);
+      return {
+        month: b.dueMonth,
+        total: billTotal(b, total, ofMonth, texts, b.dueMonth === months[0]),
+        quality,
+        source: b.bankTotal !== null ? ("banco" as const) : b.manual !== null ? ("manual" as const) : ("estimado" as const),
+        ...(b.bankTotal === null && b.manual === null && leftover
+          ? { leftoverCategories: [...leftover].map(([name, cents]) => ({ name, cents })) }
+          : {}),
+      };
+    });
+  // Mês só com recorrente no cartão (sem fatura nenhuma): entra como estimativa.
+  for (const m of new Set(recurring.map((r) => r.month)))
+    if (horizon.has(m) && m !== months[0] && !bills.some((b) => b.month === m))
+      bills.push({
+        month: m,
+        total: recurring.filter((r) => r.month === m).reduce((s, r) => s + r.cents, 0n),
+        quality: "estimated",
+        source: "estimado",
+      });
+  return bills;
+}
+
 // Faturas por cartão: o mesmo total que o motor usa (reconcileBill, depois dos
 // pagamentos já feitos), as parcelas por compra e os recorrentes do cartão.
 async function readCards(
@@ -269,7 +403,6 @@ async function readCards(
   months: string[],
   cardRecurring: CardRecurring[],
 ): Promise<CardFuture[]> {
-  const horizon = new Set(months);
   const competence = await loadCardCompetence(tx, familyId);
   const detail = await readBillsDetailed(tx, familyId, competence, months);
   const names = new Map(
@@ -332,110 +465,20 @@ async function readCards(
     ...detail.series.map((s) => s.card),
   ]);
 
-  // Recorrente que é parcelamento (seguro em 12x): o extrato traz "06/12".
-  // A última cobrança é o mês dessa linha + (n − k); depois dela a série não cobra.
-  const lastCharge = (card: string, match: string): string | null => {
-    const want = chargeText(match);
-    let last: string | null = null;
-    for (const [key, texts] of detail.estimateTexts) {
-      const [c, month] = key.split("|");
-      if (c !== card) continue;
-      for (const t of texts) {
-        if (!chargeText(t).includes(want)) continue;
-        const m = /(\d{1,2})\s*\/\s*(\d{1,2})/.exec(t);
-        if (!m) continue;
-        const k = Number(m[1]);
-        const n = Number(m[2]);
-        if (k < 1 || n < 2 || k > n) continue;
-        const end = shiftMonth(month, n - k);
-        if (last === null || end > last) last = end;
-      }
-    }
-    return last;
-  };
+  const labels: CardLabels = { nameOfLine, categoryOfLine, labelOf, categoryOf };
 
   return [...cards].sort().map((card) => {
-    // Parcelas: as derivadas (futuras) e as já lançadas, agrupadas pela série.
-    const rows: Omit<CardInstallment, "lastMonth">[] = [];
-    const lastOf = new Map<string, string>();
-    const track = (key: string, month: string) => {
-      if (!lastOf.has(key) || lastOf.get(key)! < month) lastOf.set(key, month);
-    };
-    const seriesOf = (line: (typeof detail.lines)[number]) =>
-      detail.series.find((s) => s.card === card && s.key.startsWith(`inst:${card}:${line.purchaseDate ?? line.id}:${line.n}:${line.merchant}:`));
-    for (const s of detail.series.filter((x) => x.card === card)) {
-      const n = Number(s.key.split(":")[3]);
-      const label = labelOf(s.key);
-      const category = categoryOf(s.key);
-      for (const d of s.derived) {
-        track(s.key, d.dueMonth);
-        // Parcelas depois do horizonte entram: contam como compromisso futuro.
-        if (d.dueMonth >= months[0])
-          rows.push({ key: s.key, label, cents: d.cents, k: d.k, n, month: d.dueMonth, ...(category ? { category } : {}) });
-      }
-    }
-    for (const l of detail.lines.filter((x) => x.card === card && x.month)) {
-      const key = seriesOf(l)?.key ?? `obs:${l.id}`;
-      track(key, l.month!);
-      if (horizon.has(l.month!))
-        rows.push({ key, label: nameOfLine(l), cents: l.cents, k: l.k, n: l.n, month: l.month!, category: categoryOfLine(l) });
-    }
-    const installments = rows
-      .map((r) => ({ ...r, lastMonth: lastOf.get(r.key) ?? r.month }))
-      .sort((a, b) => a.month.localeCompare(b.month) || a.k - b.k || a.key.localeCompare(b.key));
+    const installments = cardInstallments(detail, card, months, labels);
 
     // No mês atual só aparece o recorrente já lançado (o resto não soma na fatura).
     const postedNow = (detail.estimateTexts.get(`${card}|${months[0]}`) ?? []).map(chargeText);
     const recurring = cardRecurring.filter(
       (r) =>
         r.card === card &&
-        r.month <= (lastCharge(card, r.match) ?? r.month) &&
+        r.month <= (lastCharge(detail.estimateTexts, card, r.match) ?? r.month) &&
         (r.month !== months[0] || postedNow.some((t) => t.includes(chargeText(r.match)))),
     );
-    const bills = detail.bills
-      .filter((b) => b.card === card && horizon.has(b.dueMonth))
-      .map((b) => {
-        const flows = reconcileBill(b, today);
-        const total = flows.reduce((s, f) => s + f.cons.cents, 0n);
-        const ofMonth = recurring.filter((r) => r.month === b.dueMonth);
-        const recurringSum = ofMonth.reduce((s, r) => s + r.cents, 0n);
-        let final: bigint;
-        if (b.bankTotal !== null || b.manual !== null) {
-          // Valor da fatura informado (banco ou manual): os recorrentes já estão
-          // dentro; só o que passa dele entra.
-          final = recurringSum > total ? recurringSum : total;
-        } else {
-          // Estimativa pelas compras lançadas: soma o recorrente que ainda não
-          // apareceu no ciclo (o que já foi cobrado está nas compras).
-          // No mês atual, só o que já foi lançado (decisão da pessoa).
-          const texts = (detail.estimateTexts.get(`${card}|${b.dueMonth}`) ?? []).map(chargeText);
-          const pending =
-            b.dueMonth === months[0]
-              ? 0n
-              : ofMonth.filter((r) => !texts.some((t) => t.includes(chargeText(r.match)))).reduce((s, r) => s + r.cents, 0n);
-          final = total + pending;
-        }
-        const quality: Quality = flows[0]?.quality ?? "estimated";
-        const leftover = leftoverCategoriesByKey.get(`${card}|${b.dueMonth}`);
-        return {
-          month: b.dueMonth,
-          total: final,
-          quality,
-          source: b.bankTotal !== null ? ("banco" as const) : b.manual !== null ? ("manual" as const) : ("estimado" as const),
-          ...(b.bankTotal === null && b.manual === null && leftover
-            ? { leftoverCategories: [...leftover].map(([name, cents]) => ({ name, cents })) }
-            : {}),
-        };
-      });
-    // Mês só com recorrente no cartão (sem fatura nenhuma): entra como estimativa.
-    for (const m of new Set(recurring.map((r) => r.month)))
-      if (horizon.has(m) && m !== months[0] && !bills.some((b) => b.month === m))
-        bills.push({
-          month: m,
-          total: recurring.filter((r) => r.month === m).reduce((s, r) => s + r.cents, 0n),
-          quality: "estimated",
-          source: "estimado",
-        });
+    const bills = cardBills(detail, { card, months, today, recurring, leftoverCategoriesByKey });
     return {
       card,
       name: names.get(card) ?? "Cartão",
