@@ -466,15 +466,6 @@ async function readGoals(tx: Transaction, familyId: string, today: string): Prom
     const mine = movements.filter((m) => m.goal_id === g.id);
     const saved = goalBalance(mine.map((m) => ({ kind: m.kind, cents: BigInt(m.cents), bank_transaction_id: m.bank_transaction_id, voided: m.voided }))).saved;
     const list = plans.filter((p) => p.goal_id === g.id).map((p) => ({ id: p.id, month: p.month, planned: BigInt(p.planned_cents) }));
-    // No mês corrente só falta o que ainda não foi separado para o plano.
-    const current = list.find((p) => p.month === start);
-    const deposited = current
-      ? mine.filter((m) => !m.voided && m.kind === "deposit" && m.plan_id === current.id).reduce((s, m) => s + BigInt(m.cents), 0n)
-      : 0n;
-    const out = list.map((p) => ({ month: p.month, planned: p.month === start && deposited > 0n ? (p.planned > deposited ? p.planned - deposited : 0n) : p.planned }));
-    // Sem plano no mês seguinte, o aporte cheio volta (o restante vale só para este mês).
-    if (current && deposited > 0n && !list.some((p) => p.month === shiftMonth(start, 1)))
-      out.push({ month: shiftMonth(start, 1), planned: current.planned });
     return {
       id: g.id,
       name: g.name,
@@ -484,9 +475,27 @@ async function readGoals(tx: Transaction, familyId: string, today: string): Prom
       saved,
       deadlineMonth: g.deadline_month,
       priority: g.priority,
-      plans: out,
+      plans: remainingPlans(list, mine, start),
     };
   });
+}
+
+type MonthAmountPlan = GoalFuture["plans"][number];
+type PlanRow = { id: string; month: string; planned: bigint };
+type GoalMovement = { plan_id: string | null; kind: "deposit" | "withdrawal"; cents: string; voided: boolean };
+
+// Aportes planejados de uma meta. No mês corrente só falta o que ainda não foi
+// separado para o plano.
+function remainingPlans(list: PlanRow[], movements: GoalMovement[], start: string): MonthAmountPlan[] {
+  const current = list.find((p) => p.month === start);
+  const deposited = current
+    ? movements.filter((m) => !m.voided && m.kind === "deposit" && m.plan_id === current.id).reduce((s, m) => s + BigInt(m.cents), 0n)
+    : 0n;
+  const out = list.map((p) => ({ month: p.month, planned: p.month === start && deposited > 0n ? (p.planned > deposited ? p.planned - deposited : 0n) : p.planned }));
+  // Sem plano no mês seguinte, o aporte cheio volta (o restante vale só para este mês).
+  if (current && deposited > 0n && !list.some((p) => p.month === shiftMonth(start, 1)))
+    out.push({ month: shiftMonth(start, 1), planned: current.planned });
+  return out;
 }
 
 // Sinais do mês corrente por categoria: gasto até hoje, mesmos dias do mês
@@ -521,6 +530,27 @@ async function readSignals(tx: Transaction, familyId: string, today: string) {
   };
 }
 
+// Avisos que a tela mostra junto da projeção: o que ficou de fora ou é incerto.
+function buildPremises(
+  snapshot: Pick<Awaited<ReturnType<typeof readCashSnapshot>>, "snapshotDate" | "unbounded">,
+  goals: GoalFuture[],
+  today: string,
+): string[] {
+  const premises: string[] = [
+    "Itens de cartão planejados à mão não entram: a fatura vem do banco e das parcelas.",
+    "Contas fixas e entradas vêm das séries ativas; itens já pagos ou recebidos ficam de fora.",
+  ];
+  if (snapshot.snapshotDate === null)
+    premises.push("Sem saldo confirmado: a projeção parte de zero.");
+  else if (snapshot.snapshotDate < today)
+    premises.push(`O saldo foi lido em ${snapshot.snapshotDate.split("-").reverse().join("/")}: movimentos desde então podem não estar refletidos.`);
+  if (snapshot.unbounded.length)
+    premises.push("Há conta no caixa sem saldo informado: ela não entra no ponto de partida.");
+  for (const g of goals.filter((x) => x.location === null && x.saved > 0n))
+    premises.push(`Não sabemos onde está "${g.name}": tratada como fora da conta. Se estiver na conta, o saldo livre é menor.`);
+  return premises;
+}
+
 export async function readFuture(
   db: Database,
   user: Identity,
@@ -550,19 +580,7 @@ export async function readFuture(
       series.fixed.slice(0, 12).reduce((s, m) => s + m.cents, 0n) / BigInt(Math.max(1, Math.min(12, list.length)));
     const everydayMonthly = everyday.weekly === null ? 0n : (everyday.weekly * 52n) / 12n;
 
-    const premises: string[] = [
-      "Itens de cartão planejados à mão não entram: a fatura vem do banco e das parcelas.",
-      "Contas fixas e entradas vêm das séries ativas; itens já pagos ou recebidos ficam de fora.",
-    ];
-    if (snapshot.snapshotDate === null)
-      premises.push("Sem saldo confirmado: a projeção parte de zero.");
-    else if (snapshot.snapshotDate < today)
-      premises.push(`O saldo foi lido em ${snapshot.snapshotDate.split("-").reverse().join("/")}: movimentos desde então podem não estar refletidos.`);
-    if (snapshot.unbounded.length)
-      premises.push("Há conta no caixa sem saldo informado: ela não entra no ponto de partida.");
-    for (const g of goals.filter((x) => x.location === null && x.saved > 0n))
-      premises.push(`Não sabemos onde está "${g.name}": tratada como fora da conta. Se estiver na conta, o saldo livre é menor.`);
-
+    const premises = buildPremises(snapshot, goals, today);
     const signals = await readSignals(tx, user.familyId, today);
     const input: FutureInput = {
       today,
