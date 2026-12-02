@@ -34,6 +34,8 @@ type CardLabels = {
   categoryOfLine: (l: BillsDetail["lines"][number]) => string;
   labelOf: (key: string) => string;
   categoryOf: (key: string) => string | undefined;
+  /** Compras avulsas do "resto" da fatura, por categoria, em `cartão|mês`. */
+  leftoverCategoriesByKey: Map<string, Map<string, bigint>>;
 };
 
 // Recorrente que é parcelamento (seguro em 12x): o extrato traz "06/12".
@@ -101,21 +103,22 @@ function billTotal(
   b: BillsDetail["bills"][number],
   total: bigint,
   ofMonth: CardRecurring[],
-  postedTexts: string[],
-  isCurrentMonth: boolean,
+  pendingRecurring: CardRecurring[],
 ): bigint {
-  const recurringSum = ofMonth.reduce((s, r) => s + r.cents, 0n);
   if (b.bankTotal !== null || b.manual !== null) {
     // Valor da fatura informado (banco ou manual): os recorrentes já estão
     // dentro; só o que passa dele entra.
+    const recurringSum = ofMonth.reduce((s, r) => s + r.cents, 0n);
     return recurringSum > total ? recurringSum : total;
   }
-  // No mês atual, só o que já foi lançado (decisão da pessoa).
-  if (isCurrentMonth) return total;
-  const pending = ofMonth
-    .filter((r) => !postedTexts.some((t) => t.includes(chargeText(r.match))))
-    .reduce((s, r) => s + r.cents, 0n);
-  return total + pending;
+  return total + pendingRecurring.reduce((s, r) => s + r.cents, 0n);
+}
+
+// Recorrente que ainda não apareceu no ciclo (o que já foi cobrado está nas
+// compras). No mês atual, só vale o que já foi lançado (decisão da pessoa).
+function pendingOf(ofMonth: CardRecurring[], postedTexts: string[], isCurrentMonth: boolean): CardRecurring[] {
+  if (isCurrentMonth) return [];
+  return ofMonth.filter((r) => !postedTexts.some((t) => t.includes(chargeText(r.match))));
 }
 
 function cardBills(
@@ -141,7 +144,7 @@ function cardBills(
       const leftover = leftoverCategoriesByKey.get(`${card}|${b.dueMonth}`);
       return {
         month: b.dueMonth,
-        total: billTotal(b, total, ofMonth, texts, b.dueMonth === months[0]),
+        total: billTotal(b, total, ofMonth, pendingOf(ofMonth, texts, b.dueMonth === months[0])),
         quality,
         source: b.bankTotal !== null ? ("banco" as const) : b.manual !== null ? ("manual" as const) : ("estimado" as const),
         ...(b.bankTotal === null && b.manual === null && leftover
@@ -161,6 +164,60 @@ function cardBills(
   return bills;
 }
 
+type ApprovedRow = { id: string; name: string; display_name: string | null; description: string };
+
+// Nome e categoria de cada linha lida. Categoria: a do lançamento aprovado; sem
+// ele, a regra do estabelecimento (a mesma que a média do dia a dia usa).
+// Compras avulsas do "resto" da fatura (leftoverLines) entram pela mesma
+// resolução, pra não cair tudo num "Outras compras" sem categoria.
+async function loadCardLabels(tx: Transaction, familyId: string, detail: BillsDetail): Promise<CardLabels> {
+  const ids = [...detail.lines.map((l) => l.id), ...detail.leftoverLines.map((l) => l.id)];
+  const [approved, rules] = await Promise.all([
+    ids.length
+      ? tx.query<ApprovedRow>(
+          `SELECT b.id::text,c.name,e.display_name,e.description FROM bank_transactions b
+           JOIN economic_events e ON e.household_id=b.household_id AND e.id=b.event_id
+           JOIN categories c ON c.household_id=e.household_id AND c.id=e.category_id
+           WHERE b.household_id=$1 AND b.id::text=ANY($2::text[])`,
+          [familyId, ids],
+        )
+      : Promise.resolve({ rows: [] as ApprovedRow[] }),
+    tx.query<{ match_text: string; category_name: string }>(
+      "SELECT match_text,category_name FROM merchant_rules WHERE household_id=$1",
+      [familyId],
+    ),
+  ]);
+  const approvedBy = new Map(approved.rows.map((r) => [r.id, r]));
+  // O nome que a pessoa deu ao lançamento; sem ele, o texto do banco legível.
+  const nameOfLine = (l: BillsDetail["lines"][number]) => {
+    const e = approvedBy.get(l.id);
+    if (e?.display_name) return e.display_name;
+    if (e && e.description !== l.description) return e.description;
+    return readable(l.description);
+  };
+  const categoryOfLine = (l: { id: string; description: string }) =>
+    approvedBy.get(l.id)?.name ?? resolveCategory(rules.rows, l.description).name;
+  const leftoverCategoriesByKey = new Map<string, Map<string, bigint>>();
+  for (const l of detail.leftoverLines) {
+    const key = `${l.card}|${l.month}`;
+    const byName = leftoverCategoriesByKey.get(key) ?? new Map<string, bigint>();
+    const name = categoryOfLine(l);
+    byName.set(name, (byName.get(name) ?? 0n) + l.cents);
+    leftoverCategoriesByKey.set(key, byName);
+  }
+  const lineOf = (key: string) =>
+    detail.lines.find((l) => key.startsWith(`inst:${l.card}:${l.purchaseDate ?? l.id}:${l.n}:${l.merchant}:`));
+  const labelOf = (key: string) => {
+    const l = lineOf(key);
+    return l ? nameOfLine(l) : "Parcelamento";
+  };
+  const categoryOf = (key: string) => {
+    const l = lineOf(key);
+    return l ? categoryOfLine(l) : undefined;
+  };
+  return { nameOfLine, categoryOfLine, labelOf, categoryOf, leftoverCategoriesByKey };
+}
+
 // Faturas por cartão: o mesmo total que o motor usa (reconcileBill, depois dos
 // pagamentos já feitos), as parcelas por compra e os recorrentes do cartão.
 export async function readCards(
@@ -177,62 +234,12 @@ export async function readCards(
       (a) => [a.id, a.name],
     ),
   );
-  // Categoria de cada parcela lida: a do lançamento aprovado; sem ele, a regra
-  // do estabelecimento (a mesma que a média do dia a dia usa). Compras avulsas
-  // do "resto" da fatura (leftoverLines) entram pela mesma resolução, pra não
-  // cair tudo num "Outras compras" sem categoria.
-  const ids = [...detail.lines.map((l) => l.id), ...detail.leftoverLines.map((l) => l.id)];
-  const [approved, rules] = await Promise.all([
-    ids.length
-      ? tx.query<{ id: string; name: string; display_name: string | null; description: string }>(
-          `SELECT b.id::text,c.name,e.display_name,e.description FROM bank_transactions b
-           JOIN economic_events e ON e.household_id=b.household_id AND e.id=b.event_id
-           JOIN categories c ON c.household_id=e.household_id AND c.id=e.category_id
-           WHERE b.household_id=$1 AND b.id::text=ANY($2::text[])`,
-          [familyId, ids],
-        )
-      : Promise.resolve({ rows: [] as { id: string; name: string; display_name: string | null; description: string }[] }),
-    tx.query<{ match_text: string; category_name: string }>(
-      "SELECT match_text,category_name FROM merchant_rules WHERE household_id=$1",
-      [familyId],
-    ),
-  ]);
-  const approvedCategory = new Map(approved.rows.map((r) => [r.id, r.name]));
-  const approvedBy = new Map(approved.rows.map((r) => [r.id, r]));
-  // O nome que a pessoa deu ao lançamento; sem ele, o texto do banco legível.
-  const nameOfLine = (l: (typeof detail.lines)[number]) => {
-    const e = approvedBy.get(l.id);
-    if (e?.display_name) return e.display_name;
-    if (e && e.description !== l.description) return e.description;
-    return readable(l.description);
-  };
-  const categoryOfLine = (l: (typeof detail.lines)[number]) =>
-    approvedCategory.get(l.id) ?? resolveCategory(rules.rows, l.description).name;
-  const leftoverCategoriesByKey = new Map<string, Map<string, bigint>>();
-  for (const l of detail.leftoverLines) {
-    const key = `${l.card}|${l.month}`;
-    const name = approvedCategory.get(l.id) ?? resolveCategory(rules.rows, l.description).name;
-    const byName = leftoverCategoriesByKey.get(key) ?? new Map<string, bigint>();
-    byName.set(name, (byName.get(name) ?? 0n) + l.cents);
-    leftoverCategoriesByKey.set(key, byName);
-  }
-  const lineOf = (key: string) =>
-    detail.lines.find((l) => key.startsWith(`inst:${l.card}:${l.purchaseDate ?? l.id}:${l.n}:${l.merchant}:`));
-  const labelOf = (key: string) => {
-    const l = lineOf(key);
-    return l ? nameOfLine(l) : "Parcelamento";
-  };
-  const categoryOf = (key: string) => {
-    const line = lineOf(key);
-    return line ? categoryOfLine(line) : undefined;
-  };
+  const labels = await loadCardLabels(tx, familyId, detail);
   const cards = new Set<string>([
     ...detail.bills.map((b) => b.card),
     ...cardRecurring.map((r) => r.card),
     ...detail.series.map((s) => s.card),
   ]);
-
-  const labels: CardLabels = { nameOfLine, categoryOfLine, labelOf, categoryOf };
 
   return [...cards].sort().map((card) => {
     const installments = cardInstallments(detail, card, months, labels);
@@ -245,7 +252,7 @@ export async function readCards(
         r.month <= (lastCharge(detail.estimateTexts, card, r.match) ?? r.month) &&
         (r.month !== months[0] || postedNow.some((t) => t.includes(chargeText(r.match)))),
     );
-    const bills = cardBills(detail, { card, months, today, recurring, leftoverCategoriesByKey });
+    const bills = cardBills(detail, { card, months, today, recurring, leftoverCategoriesByKey: labels.leftoverCategoriesByKey });
     return {
       card,
       name: names.get(card) ?? "Cartão",

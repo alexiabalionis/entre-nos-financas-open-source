@@ -75,6 +75,8 @@ const left = (planned: string | null, paid: string | null): bigint => {
 };
 
 type SeriesLines = {
+  /** Meses da projeção: linha fora dele não entra. */
+  horizon: Set<string>;
   income: Map<string, Line[]>;
   fixed: Map<string, Line[]>;
   paid: Map<string, Line[]>;
@@ -115,7 +117,6 @@ function generatedAmounts(r: RecurrenceRow, date: string, dates: Parameters<type
 // mês). Recorrente no cartão segue a competência da fatura.
 function placeOccurrence(
   lines: SeriesLines,
-  horizon: Set<string>,
   occ: { rule: RecurrenceRow; date: string; onCard: boolean; category: string | undefined },
   amounts: Amounts,
 ) {
@@ -123,7 +124,7 @@ function placeOccurrence(
   const { cents, paidCents } = amounts;
   const cashDate = expectedDate(toRule(r), date);
   const month = r.purpose === "income" || !onCard ? cashDate.slice(0, 7) : amounts.month;
-  if (!horizon.has(month)) return;
+  if (!lines.horizon.has(month)) return;
   const key = `rec:${r.id}:${date}`;
   const line = { key, label: r.label, source: "recorrencia" as const, date: cashDate };
   if (paidCents > 0n && r.purpose !== "income" && !onCard) bucket(lines.paid, month, { ...line, cents: paidCents });
@@ -137,10 +138,10 @@ function placeOccurrence(
 }
 
 // Item manual do plano: despesa e entrada ainda em aberto; o já pago vai para "paid".
-function placeManualItem(lines: SeriesLines, horizon: Set<string>, i: ManualItem) {
+function placeManualItem(lines: SeriesLines, i: ManualItem) {
   const month = monthKey(i.month);
   const settled = i.status === "done" || i.event_id !== null;
-  if (!horizon.has(month) || (settled && i.purpose === "income")) return;
+  if (!lines.horizon.has(month) || (settled && i.purpose === "income")) return;
   const cents = settled ? 0n : i.purpose === "income" ? BigInt(i.planned_cents) : left(i.planned_cents, i.paid_cents);
   const line = { key: `item:${i.id}`, label: i.label, source: "plano" as const, ...(i.due_date ? { date: i.due_date } : {}) };
   if (i.purpose === "expense") {
@@ -194,6 +195,7 @@ async function readSeriesAndItems(
   const through = endOfMonth(shiftMonth(months[months.length - 1], 1));
 
   const lines: SeriesLines = {
+    horizon,
     income: new Map(),
     fixed: new Map(),
     // Contas fixas já pagas (no todo ou em parte): só para mostrar o mês inteiro.
@@ -212,7 +214,7 @@ async function readSeriesAndItems(
       const amounts = item ? itemAmounts(r, item, leftAccount(item.item_id)) : generatedAmounts(r, date, dates);
       if (!amounts) continue;
       const category = r.category_id ? categoryNames.get(r.category_id) : undefined;
-      placeOccurrence(lines, horizon, { rule: r, date, onCard: Boolean(dates && r.account_id), category }, amounts);
+      placeOccurrence(lines, { rule: r, date, onCard: Boolean(dates && r.account_id), category }, amounts);
     }
   }
   const { income, fixed, paid, cardRecurring } = lines;
@@ -228,7 +230,7 @@ async function readSeriesAndItems(
       [familyId],
     )
   ).rows;
-  for (const i of manual) placeManualItem(lines, horizon, i);
+  for (const i of manual) placeManualItem(lines, i);
   return {
     income: toAmounts(income, months),
     fixed: toAmounts(fixed, months),
