@@ -30,11 +30,6 @@ import { categoryPeriods, monthSummary } from "../domain/insights.ts";
 import { readMonthFlows } from "./insights.ts";
 import { addDays } from "../domain/day.ts";
 
-// Copiloto "Futuro": monta, por família, a entrada de projectFuture a partir
-// dos leitores que o app já tem (saldo, recorrências, faturas e parcelas,
-// reservas, dia a dia) e roda a projeção. Só leitura, uma transação. Nenhuma
-// regra de cálculo existente muda: aqui só se reúne o que os leitores devolvem.
-
 const DEFAULT_MONTHS = 24;
 
 type OccurrenceRow = {
@@ -108,10 +103,6 @@ function generatedAmounts(r: RecurrenceRow, date: string, dates: Parameters<type
   return { month: monthKey(generatedItem(r, date, dates).month), cents: BigInt(r.expected_cents), paidCents: 0n };
 }
 
-// O Futuro é caixa: entrada e conta fixa fora do cartão contam no mês em que o
-// dinheiro entra ou sai (data esperada), não no mês de planejamento (o salário
-// do dia 25 que a aba Mês planeja para o mês seguinte entra aqui no próprio
-// mês). Recorrente no cartão segue a competência da fatura.
 function placeOccurrence(
   lines: SeriesLines,
   occ: { rule: RecurrenceRow; date: string; onCard: boolean; category: string | undefined },
@@ -148,7 +139,6 @@ function placeManualItem(lines: SeriesLines, i: ManualItem) {
   bucket(i.purpose === "income" ? lines.income : lines.fixed, month, { ...line, cents });
 }
 
-// Entradas e contas fixas: ocorrências das séries ativas e itens manuais do plano.
 async function readSeriesAndItems(
   tx: Transaction,
   familyId: string,
@@ -157,9 +147,6 @@ async function readSeriesAndItems(
 ) {
   const horizon = new Set(months);
   const resolver = await loadDatesResolver(tx, familyId);
-  // Conta fixa cujo Pix/débito já saiu da conta (linha do banco ainda sem
-  // lançamento): já está fora do saldo de partida, então conta como paga.
-  // Agendado (data futura) segue a pagar; cartão segue pela fatura (match).
   const cover = await readBankCover(tx, familyId, months.slice(0, 1));
   const leftAccount = (itemId: string) => {
     const c = cover.get(itemId);
@@ -194,8 +181,6 @@ async function readSeriesAndItems(
     horizon,
     income: new Map(),
     fixed: new Map(),
-    // Contas fixas já pagas (no todo ou em parte): só para mostrar o mês inteiro.
-    // Já saíram do saldo de partida, então não entram de novo na conta.
     paid: new Map(),
     cardRecurring: [],
   };
@@ -204,8 +189,6 @@ async function readSeriesAndItems(
     const dates = resolver(r);
     for (const date of occurrencesBetween(toRule(r), from, through)) {
       const item = materialized.get(`${r.id}|${date}`);
-      // O item gerado manda: respeita a edição de valor e o que já foi pago.
-      // Ocorrência cancelada (item arquivado) não volta pela regra.
       if (item?.archived) continue;
       const amounts = item ? itemAmounts(r, item, leftAccount(item.item_id)) : generatedAmounts(r, date, dates);
       if (!amounts) continue;
@@ -215,7 +198,6 @@ async function readSeriesAndItems(
   }
   const { income, fixed, paid, cardRecurring } = lines;
 
-  // Itens manuais do plano (fora de série): despesa e entrada ainda em aberto.
   const manual = (
     await tx.query<ManualItem>(
       `SELECT i.id,i.label,i.purpose,i.month::text,i.planned_cents::text,i.paid_cents::text,i.due_date::text,i.status,i.event_id
@@ -288,25 +270,19 @@ type MonthAmountPlan = GoalFuture["plans"][number];
 type PlanRow = { id: string; month: string; planned: bigint };
 type GoalMovement = { plan_id: string | null; kind: "deposit" | "withdrawal"; cents: string; voided: boolean };
 
-// No mês corrente só falta o que ainda não foi separado para o plano.
 function remainingPlans(list: PlanRow[], movements: GoalMovement[], start: string): MonthAmountPlan[] {
   const current = list.find((p) => p.month === start);
   const deposited = current
     ? movements.filter((m) => !m.voided && m.kind === "deposit" && m.plan_id === current.id).reduce((s, m) => s + BigInt(m.cents), 0n)
     : 0n;
   const out = list.map((p) => ({ month: p.month, planned: p.month === start && deposited > 0n ? (p.planned > deposited ? p.planned - deposited : 0n) : p.planned }));
-  // Sem plano no mês seguinte, o aporte cheio volta (o restante vale só para este mês).
   if (current && deposited > 0n && !list.some((p) => p.month === shiftMonth(start, 1)))
     out.push({ month: shiftMonth(start, 1), planned: current.planned });
   return out;
 }
 
-// Sinais do mês corrente por categoria: gasto até hoje, mesmos dias do mês
-// passado e teto planejado (BRL). Mesma fonte do Panorama.
 async function readSignals(tx: Transaction, familyId: string, today: string) {
   const month = today.slice(0, 7);
-  // Mesma janela do Panorama (12 meses até hoje): a sobra dos meses fechados
-  // decide o que cabe no Simular; o mês por categoria sai do mesmo gasto.
   const scope = { familyId, from: `${shiftMonth(month, -11)}-01`, to: addDays(today, 1) };
   const spend = await readRealizedSpend(tx, scope);
   const rows = categoryPeriods(spend, today).month;
@@ -371,8 +347,6 @@ export async function readFuture(
     const series = await readSeriesAndItems(tx, user.familyId, list, today);
     const cards = await readCards(tx, user.familyId, today, list, series.cardRecurring);
 
-    // Dia a dia: não é projetado (decisão da pessoa, 15/11/2026). A folga do
-    // mês é o que sobra para ele depois das contas fixas e da fatura.
     const everyday = { weekly: null, source: "ausente" as const };
 
     const separated = goals
