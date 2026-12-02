@@ -1,4 +1,4 @@
-const reads = new Set([
+export const reads: ReadonlySet<string> = new Set([
   "admin/families",
   "auth/status",
   "banks",
@@ -33,7 +33,7 @@ const reads = new Set([
   "help/conversations",
   "cron/reminders",
 ]);
-const writes = new Set([
+export const writes: ReadonlySet<string> = new Set([
   "admin/families",
   "auth/setup",
   "auth/login",

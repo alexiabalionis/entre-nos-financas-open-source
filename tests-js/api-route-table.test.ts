@@ -1,18 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { allowedMethods } from "../src/server/api-policy.ts";
+import { allowedMethods, reads, writes } from "../src/server/api-policy.ts";
 import { earlyRoutes, gatedRouteTables } from "../app/api/[...path]/routes.ts";
 import { sessionRoutes } from "../app/api/[...path]/session-routes.ts";
 
-const policy = readFileSync("src/server/api-policy.ts", "utf8");
-function policySet(name: "reads" | "writes"): string[] {
-  const block = policy.match(
-    new RegExp(`const ${name} = new Set\\(\\[([\\s\\S]*?)\\]\\)`),
-  );
-  assert.ok(block, `conjunto ${name} não encontrado em api-policy.ts`);
-  return [...block[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-}
 const tables = [earlyRoutes, ...gatedRouteTables];
 const handled = new Set([
   ...tables.flatMap((table) => Object.keys(table)),
@@ -23,8 +14,8 @@ const outsideTables = new Set(["GET cron/reminders"]);
 
 test("cada rota liberada na política tem um handler (nenhuma some do despacho)", () => {
   const expected = [
-    ...policySet("reads").map((r) => `GET ${r}`),
-    ...policySet("writes").map((r) => `POST ${r}`),
+    ...[...reads].map((r) => `GET ${r}`),
+    ...[...writes].map((r) => `POST ${r}`),
   ];
   const missing = expected.filter(
     (key) => !handled.has(key) && !outsideTables.has(key),
@@ -33,7 +24,6 @@ test("cada rota liberada na política tem um handler (nenhuma some do despacho)"
 });
 
 // Handler registrado fora da política responde 404: nenhum deve sobrar.
-const unreachableToday: string[] = [];
 
 test("cada handler registrado é alcançável pela política de métodos", () => {
   const unreachable = [...handled].filter((key) => {
@@ -43,7 +33,7 @@ test("cada handler registrado é alcançável pela política de métodos", () =>
     ];
     return !allowedMethods(route).includes(method);
   });
-  assert.deepEqual(unreachable.sort(), unreachableToday);
+  assert.deepEqual(unreachable.sort(), []);
 });
 
 test("nenhuma chave de rota se repete entre as tabelas", () => {

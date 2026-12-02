@@ -9,6 +9,7 @@ import { writeRoutes } from "./write-routes.ts";
 // Rotas que leitores (somente leitura) também podem chamar, mesmo via POST.
 export { earlyRoutes };
 // Rotas que exigem permissão de escrita quando o método não é GET.
+// A ordem não importa: as chaves são únicas entre as tabelas (testado em api-route-table.test.ts).
 export const gatedRouteTables: RouteTable[] = [
   readRoutes,
   writeRoutes,
