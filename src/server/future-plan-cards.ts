@@ -9,9 +9,6 @@ import { readBillsDetailed } from "./projection-reads-bills.ts";
 import { resolveCategory } from "./assisted.ts";
 import { readable } from "./projection-reads-recurrences.ts";
 
-// Cartões do copiloto "Futuro": faturas, parcelas e recorrentes por cartão.
-// Só leitura; chamado por readFuture (future-plan.ts).
-
 // Texto de cobrança para comparar série e extrato: sem o "05/12" que o banco
 // muda a cada mês (seguro parcelado, assinatura anual em parcelas).
 const chargeText = (t: string) => normalize(t.replace(/\d{1,2}\s*\/\s*\d{1,2}/g, " ")).replace(/\s+/g, " ").trim();
@@ -34,7 +31,6 @@ type CardLabels = {
   categoryOfLine: (l: BillsDetail["lines"][number]) => string;
   labelOf: (key: string) => string;
   categoryOf: (key: string) => string | undefined;
-  /** Compras avulsas do "resto" da fatura, por categoria, em `cartão|mês`. */
   leftoverCategoriesByKey: Map<string, Map<string, bigint>>;
 };
 
@@ -54,7 +50,6 @@ function lastCharge(estimateTexts: BillsDetail["estimateTexts"], card: string, m
   return last;
 }
 
-// Mês da última parcela de um texto de extrato "k/n" que casa com a série.
 function installmentEnd(text: string, want: string, month: string): string | null {
   if (!chargeText(text).includes(want)) return null;
   const m = /(\d{1,2})\s*\/\s*(\d{1,2})/.exec(text);
@@ -65,7 +60,6 @@ function installmentEnd(text: string, want: string, month: string): string | nul
   return shiftMonth(month, n - k);
 }
 
-// Parcelas do cartão: as derivadas (futuras) e as já lançadas, agrupadas pela série.
 function cardInstallments(detail: BillsDetail, card: string, months: string[], labels: CardLabels): CardInstallment[] {
   const horizon = new Set(months);
   const rows: Omit<CardInstallment, "lastMonth">[] = [];
@@ -97,8 +91,6 @@ function cardInstallments(detail: BillsDetail, card: string, months: string[], l
     .sort((a, b) => a.month.localeCompare(b.month) || a.k - b.k || a.key.localeCompare(b.key));
 }
 
-// Total de uma fatura no mês: o valor do banco ou manual, ou a estimativa pelas
-// compras lançadas mais o recorrente que ainda não apareceu no ciclo.
 function billTotal(
   b: BillsDetail["bills"][number],
   total: bigint,
@@ -114,8 +106,7 @@ function billTotal(
   return total + pendingRecurring.reduce((s, r) => s + r.cents, 0n);
 }
 
-// Recorrente que ainda não apareceu no ciclo (o que já foi cobrado está nas
-// compras). No mês atual, só vale o que já foi lançado (decisão da pessoa).
+// No mês atual, só vale o que já foi lançado (decisão da pessoa).
 function pendingOf(ofMonth: CardRecurring[], postedTexts: string[], isCurrentMonth: boolean): CardRecurring[] {
   if (isCurrentMonth) return [];
   return ofMonth.filter((r) => !postedTexts.some((t) => t.includes(chargeText(r.match))));
@@ -166,8 +157,8 @@ function cardBills(
 
 type ApprovedRow = { id: string; name: string; display_name: string | null; description: string };
 
-// Nome e categoria de cada linha lida. Categoria: a do lançamento aprovado; sem
-// ele, a regra do estabelecimento (a mesma que a média do dia a dia usa).
+// Categoria: a do lançamento aprovado; sem ele, a regra do estabelecimento
+// (a mesma que a média do dia a dia usa).
 // Compras avulsas do "resto" da fatura (leftoverLines) entram pela mesma
 // resolução, pra não cair tudo num "Outras compras" sem categoria.
 async function loadCardLabels(tx: Transaction, familyId: string, detail: BillsDetail): Promise<CardLabels> {

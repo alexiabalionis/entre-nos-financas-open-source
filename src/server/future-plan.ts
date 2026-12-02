@@ -75,7 +75,6 @@ const left = (planned: string | null, paid: string | null): bigint => {
 };
 
 type SeriesLines = {
-  /** Meses da projeção: linha fora dele não entra. */
   horizon: Set<string>;
   income: Map<string, Line[]>;
   fixed: Map<string, Line[]>;
@@ -95,8 +94,6 @@ type ManualItem = {
   event_id: string | null;
 };
 
-// Valores de uma ocorrência que já virou item do plano. Item liquidado de
-// entrada some; de conta fixa vira "pago" (nada a pagar, o pago aparece no mês).
 function itemAmounts(r: RecurrenceRow, item: OccurrenceRow, leftAccount: boolean): Amounts | null {
   const planned = item.planned_cents ?? r.expected_cents;
   const settled =
@@ -137,7 +134,6 @@ function placeOccurrence(
   else bucket(lines.fixed, month, { ...line, cents });
 }
 
-// Item manual do plano: despesa e entrada ainda em aberto; o já pago vai para "paid".
 function placeManualItem(lines: SeriesLines, i: ManualItem) {
   const month = monthKey(i.month);
   const settled = i.status === "done" || i.event_id !== null;
@@ -292,8 +288,7 @@ type MonthAmountPlan = GoalFuture["plans"][number];
 type PlanRow = { id: string; month: string; planned: bigint };
 type GoalMovement = { plan_id: string | null; kind: "deposit" | "withdrawal"; cents: string; voided: boolean };
 
-// Aportes planejados de uma meta. No mês corrente só falta o que ainda não foi
-// separado para o plano.
+// No mês corrente só falta o que ainda não foi separado para o plano.
 function remainingPlans(list: PlanRow[], movements: GoalMovement[], start: string): MonthAmountPlan[] {
   const current = list.find((p) => p.month === start);
   const deposited = current
@@ -338,7 +333,6 @@ async function readSignals(tx: Transaction, familyId: string, today: string) {
   };
 }
 
-// Avisos que a tela mostra junto da projeção: o que ficou de fora ou é incerto.
 function buildPremises(
   snapshot: Pick<Awaited<ReturnType<typeof readCashSnapshot>>, "snapshotDate" | "unbounded">,
   goals: GoalFuture[],
