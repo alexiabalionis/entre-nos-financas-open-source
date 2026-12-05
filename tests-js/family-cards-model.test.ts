@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  cycleDefaults,
-  cycleSuccessMessage,
-  cycleSummary,
-  minusDays,
+  manualCardChanges,
+  manualCardSource,
+} from "../app/family-cards-manual-model.ts";
+import {
   resolveCardBills,
   resolveLimit,
   type Card,
@@ -229,50 +229,95 @@ test("limit: usa o limite do banco ou o informado e escolhe o tom pelos 75% e 90
   );
 });
 
-test("ciclo: datas padrão e estimativa de fechamento 10 dias antes do vencimento", () => {
-  assert.equal(minusDays("2026-12-05", 10), "2026-11-25");
-  assert.deepEqual(cycleDefaults(null, null, "2026-12-15", null), {
-    dueDefault: "2026-12-15",
-    closeDefault: "2026-12-05",
-    closeEstimated: true,
+const manualBill = {
+  amount_cents: "85000",
+  due_date: "2026-12-10",
+  paid: false,
+};
+const manualCard = (over: Record<string, unknown> = {}) =>
+  card({
+    connected: false,
+    manual_limit_cents: "500000",
+    manual_bill: manualBill,
+    ...over,
   });
-  assert.deepEqual(cycleDefaults(null, null, null, null), {
-    dueDefault: "",
-    closeDefault: "",
-    closeEstimated: false,
+const changes = (
+  c: Card,
+  form: Partial<ReturnType<typeof manualCardSource>["source"]>,
+) => {
+  const { source, expectedBill } = manualCardSource(c);
+  return manualCardChanges(
+    source,
+    { ...source, ...form },
+    { manual_limit_cents: c.manual_limit_cents, expectedBill },
+  );
+};
+
+test("manual: origem vem do limite e da fatura informados, vazia sem eles", () => {
+  assert.deepEqual(manualCardSource(manualCard()).source, {
+    limit: "5000,00",
+    amount: "850,00",
+    due_date: "2026-12-10",
+    paid: false,
   });
-  assert.equal(
-    cycleDefaults(null, null, "2026-12-15", "2026-12-04").closeEstimated,
-    false,
+  assert.deepEqual(manualCardSource(card({ connected: false })).source, {
+    limit: "",
+    amount: "",
+    due_date: "",
+    paid: false,
+  });
+});
+
+test("manual: sem alteração não gera mudanças", () => {
+  assert.equal(changes(manualCard(), {}), null);
+});
+
+test("manual: só o limite alterado envia limit e expected_limit", () => {
+  assert.deepEqual(changes(manualCard(), { limit: "6000,00" }), {
+    limit: "6000,00",
+    expected_limit: "500000",
+  });
+  assert.deepEqual(
+    changes(manualCard({ manual_limit_cents: null }), { limit: "10,00" }),
+    { limit: "10,00", expected_limit: null },
   );
 });
 
-test("ciclo: título do bloco e mensagens de sucesso", () => {
-  assert.equal(
-    cycleSummary({ closing_day: 5, due_day: 15 } as Card["cycle"], null),
-    "Ciclo informado: fecha dia 5 · vence dia 15",
+test("manual: qualquer campo da fatura alterado envia a fatura inteira", () => {
+  const base = {
+    amount: "850,00",
+    due_date: "2026-12-10",
+    paid: false,
+    expected_bill: manualBill,
+  };
+  assert.deepEqual(changes(manualCard(), { amount: "900,00" }), {
+    ...base,
+    amount: "900,00",
+  });
+  assert.deepEqual(changes(manualCard(), { due_date: "2026-12-11" }), {
+    ...base,
+    due_date: "2026-12-11",
+  });
+  assert.deepEqual(changes(manualCard(), { paid: true }), {
+    ...base,
+    paid: true,
+  });
+});
+
+test("manual: sem fatura existente a fatura esperada é nula", () => {
+  assert.deepEqual(
+    changes(manualCard({ manual_bill: null }), { amount: "10,00" }),
+    { amount: "10,00", due_date: "", paid: false, expected_bill: null },
   );
-  assert.equal(
-    cycleSummary(null, "2026-12-15"),
-    "Confirmar fechamento e vencimento sugeridos pelo banco",
-  );
-  assert.equal(cycleSummary(null, null), "Informar fechamento e vencimento");
-  assert.equal(
-    cycleSuccessMessage({
-      action: "schedule",
-      valid_from: "2026-12-05",
-      first_close_date: "2027-01-05",
-      first_due_date: "2027-01-15",
-    }),
-    "Mudança agendada a partir de 05/12/2026. A primeira fatura no novo ciclo fecha em 05/01/2027 e vence em 15/01/2027.",
-  );
-  assert.equal(
-    cycleSuccessMessage({ action: "cancel_future" }),
-    "Mudança cancelada. O ciclo atual continua valendo.",
-  );
-  assert.equal(
-    cycleSuccessMessage({ action: "unchanged" }),
-    "Nada mudou: esse já é o ciclo do cartão.",
-  );
-  assert.equal(cycleSuccessMessage({}), "Ciclo salvo.");
+});
+
+test("manual: limite e fatura alterados juntos enviam todas as chaves", () => {
+  assert.deepEqual(changes(manualCard(), { limit: "1,00", amount: "2,00" }), {
+    limit: "1,00",
+    expected_limit: "500000",
+    amount: "2,00",
+    due_date: "2026-12-10",
+    paid: false,
+    expected_bill: manualBill,
+  });
 });

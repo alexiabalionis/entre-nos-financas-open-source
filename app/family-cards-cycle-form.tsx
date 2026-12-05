@@ -8,11 +8,8 @@ import {
   ScheduledCycleNotice,
 } from "./family-cards-form-parts.tsx";
 import { useCycleSave } from "./family-cards-hooks.ts";
-import {
-  cycleDefaults,
-  cycleSummary,
-  type Cards,
-} from "./family-cards-model.ts";
+import { cycleDefaults, cycleSummary } from "./family-cards-cycle-model.ts";
+import type { Cards } from "./family-cards-model.ts";
 
 export function CycleForm({
   accountId,

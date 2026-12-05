@@ -1,10 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import {
-  cycleSuccessMessage,
-  type Cards,
-  type CardProjection,
-} from "./family-cards-model.ts";
+import { cycleSuccessMessage } from "./family-cards-cycle-model.ts";
+import type { Cards, CardProjection } from "./family-cards-model.ts";
 
 export function useCardProjection(month: string): CardProjection | null {
   const [projection, setProjection] = useState<CardProjection | null>(null);
