@@ -1,8 +1,11 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import type { Cards, CardProjection } from "./family-cards-model.ts";
+import {
+  cycleSuccessMessage,
+  type Cards,
+  type CardProjection,
+} from "./family-cards-model.ts";
 
-/** Fatura que VENCE no mês (AC3.3). Reusa a projeção da aba Futuro; é complementar, falhar não quebra o painel. */
 export function useCardProjection(month: string): CardProjection | null {
   const [projection, setProjection] = useState<CardProjection | null>(null);
   useEffect(() => {
@@ -16,15 +19,12 @@ export function useCardProjection(month: string): CardProjection | null {
       .then((d) => {
         if (d) setProjection(d as CardProjection);
       })
-      .catch(() => {
-        // Complementar; silencia para não quebrar o painel de cartões.
-      });
+      .catch(() => undefined);
     return () => controller.abort();
   }, [month]);
   return projection;
 }
 
-/** Abre e rola até o cartão quando a URL traz #card-<conta>. */
 export function useRevealCardFromHash(
   cards: Cards,
   onReveal: (cardId: string) => void,
@@ -55,4 +55,82 @@ export function useRevealCardFromHash(
       cancelAnimationFrame(frame);
     };
   }, [cards, onReveal]);
+}
+
+export function useCycleSave(
+  accountId: string,
+  onRefresh: () => Promise<void>,
+) {
+  const [busy, setBusy] = useState(false),
+    [message, setMessage] = useState("");
+  async function submit(closeDate: string, dueDate: string) {
+    if (busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const r = await fetch("/api/cards/cycle", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          account_id: accountId,
+          close_date: closeDate,
+          due_date: dueDate,
+        }),
+      });
+      const result = await r.json();
+      if (!r.ok)
+        throw new Error(result.error || "Não foi possível salvar o ciclo.");
+      setMessage(cycleSuccessMessage(result));
+      try {
+        await onRefresh();
+      } catch {
+        setMessage(
+          "Salvo, mas não foi possível atualizar a tela. Recarregue a página.",
+        );
+      }
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Não foi possível salvar.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, message, submit };
+}
+
+export function useManualCardUpdate(
+  accountId: string,
+  month: string,
+  onRefresh: () => Promise<void>,
+  onDone: () => void,
+) {
+  const [busy, setBusy] = useState(false),
+    [message, setMessage] = useState("");
+  async function update(changes: Record<string, unknown>, success: string) {
+    if (busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const r = await fetch("/api/cards/manual", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          account_id: accountId,
+          month,
+          ...changes,
+        }),
+      });
+      const result = await r.json();
+      if (!r.ok) throw new Error(result.error || "Não foi possível salvar.");
+      await onRefresh();
+      onDone();
+      setMessage(success);
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Não foi possível salvar.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, message, setMessage, update };
 }

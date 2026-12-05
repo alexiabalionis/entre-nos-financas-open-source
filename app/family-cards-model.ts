@@ -135,7 +135,6 @@ function fromManual(
   };
 }
 
-/** Faturas que o cartão mostra: projeção do mês, faturas do banco, estimativa, posição ou fatura manual. */
 export function resolveCardBills(
   c: Card,
   projection: CardProjection | null,
@@ -158,7 +157,6 @@ export type LimitView = {
   tone: "danger" | "warn" | "accent";
 };
 
-/** Limite do cartão (do banco ou informado) com a porcentagem usada e o tom da barra. */
 export function resolveLimit(c: Card): LimitView | null {
   const total = c.connected ? c.credit_limit_cents : c.manual_limit_cents;
   if (total === null) return null;
@@ -183,15 +181,12 @@ export function summaryView(
   };
 }
 
-// Vencimento − N dias, em UTC puro (mesma convenção T12:00:00Z do app).
 export function minusDays(isoDate: string, days: number): string {
   const d = new Date(isoDate + "T12:00:00Z");
   d.setUTCDate(d.getUTCDate() - days);
   return d.toISOString().slice(0, 10);
 }
 
-// Sem ciclo salvo, pré-preenche com o que o banco retornou e estima o fechamento
-// em vencimento − 10 dias; a pessoa confirma, nada grava sozinho.
 export function cycleDefaults(
   cycle: Card["cycle"],
   cycleSchedule: Card["cycle_schedule"],
