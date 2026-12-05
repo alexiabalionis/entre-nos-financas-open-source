@@ -28,7 +28,7 @@ const row = (v: Partial<Observation> = {}): Observation => ({
 });
 test("billPayment recognizes invoice settlement across bank wordings but not a normal purchase", () => {
   // Formas reais que quitam fatura (descrição normalizada, sem acento).
-  assert.equal(billPayment(normalize("Débito automático Fatura Person Mult Black")), true);
+  assert.equal(billPayment(normalize("Débito automático Fatura Cartão Ouro")), true);
   assert.equal(billPayment(normalize("PAGAMENTO FATURA")), true);
   assert.equal(billPayment(normalize("Pagamento recebido")), true);
   assert.equal(billPayment("", "PAGAMENTO_FATURA"), true);

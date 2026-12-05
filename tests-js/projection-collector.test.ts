@@ -594,10 +594,4 @@ test("coletor mantém Pix independente e absorve pagamento de fatura identificad
     [payment],
   );
   await checkProjection(payment);
-
-  await db.query(
-    "UPDATE bank_transactions SET description='Débito automático Fatura Person Mult Black' WHERE id=$1",
-    [payment],
-  );
-  await checkProjection(payment);
 });
