@@ -13,6 +13,7 @@ export type TriageRowMeta = {
   duplicate: boolean;
   accountKind: string;
   confirmKind: "income" | "expense" | null;
+  transfer: { origin: string; destination: string; peerDescription: string } | null;
 };
 
 /**
@@ -25,6 +26,7 @@ export function TriageRowControls({
   confirmState,
   onConfirm,
   onEditCategory,
+  onConfirmTransfer,
 }: {
   meta: TriageRowMeta;
   reader: boolean;
@@ -32,6 +34,7 @@ export function TriageRowControls({
   confirmState?: ButtonState;
   onConfirm: () => void;
   onEditCategory: () => void;
+  onConfirmTransfer: () => void;
 }) {
   if (reader) return null;
 
@@ -42,6 +45,24 @@ export function TriageRowControls({
         <span className="text-xs text-muted">
           Movimento provisório; poderá ser confirmado após compensar.
         </span>
+      </div>
+    );
+  }
+
+  if (meta.transfer) {
+    return (
+      <div className="mt-1.5 flex flex-wrap items-center gap-2 pl-11 pb-2">
+        <span className="w-full text-xs text-muted">
+          Possível Pix entre {meta.transfer.origin} e {meta.transfer.destination}.
+          Contrapartida no banco: {meta.transfer.peerDescription}.
+        </span>
+        <Button variant="quiet" size="sm" disabled={busy} state={confirmState}
+          busyLabel="Vinculando…" onClick={onConfirmTransfer}>
+          Confirmar transferência
+        </Button>
+        <Button variant="secondary" size="sm" disabled={busy} onClick={onEditCategory}>
+          Categorizar separadamente
+        </Button>
       </div>
     );
   }

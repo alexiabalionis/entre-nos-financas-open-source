@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { openDatabase } from "../src/server/db.ts";
 import { GONE_REASON, CHANGED_REASON } from "../src/server/bank-card-events.ts";
 import { bankEventsSetup as setup } from "./bank-events-helpers.ts";
+import { reviewBankBatch, reviewBankTransaction } from "../src/server/banks.ts";
+import { readState } from "../src/server/state.ts";
 
 // Fases 2 e 3 de docs/SPEC-FATOS-CARTAO.md: o banco vira evento sozinho e os
 // leitores dão o mesmo número antes e depois (equivalência). A ordem segue a
@@ -120,6 +123,46 @@ test("pagamento de fatura e transferência própria viram um evento neutro com a
     await analyze();
     assert.deepEqual(await numbers(), before, "gasto e fatura iguais");
     void familyId;
+  } finally {
+    await db.close();
+  }
+});
+
+test("o casal confirma Pix entre titulares uma só vez e os dois lados saem dos totais", async () => {
+  const db = await openDatabase();
+  try {
+    const { account, line, read, numbers, status, balances, user, familyId } = await setup(db);
+    const source = await account("checking", "Conta da Lia");
+    const target = await account("checking", "Conta do Rui");
+    const partner = { ...user, userId: randomUUID(), name: "Rui", email: "rui@example.invalid", role: "editor" as const };
+    const connection = randomUUID();
+    await db.query("INSERT INTO users(id,email,name,password_hash) VALUES($1,$2,$3,'synthetic')", [partner.userId, partner.email, partner.name]);
+    await db.query("INSERT INTO members(household_id,user_id,role) VALUES($1,$2,'editor')", [familyId, partner.userId]);
+    await db.query("INSERT INTO bank_credentials(household_id,user_id,sealed) VALUES($1,$2,'synthetic')", [familyId, partner.userId]);
+    await db.query(`INSERT INTO bank_connections(id,household_id,user_id,item_id,label,owner_label,start_date)
+      VALUES($1,$2,$3,$4,'Banco teste','Rui','2026-01-01')`, [connection, familyId, partner.userId, randomUUID()]);
+    await db.query("UPDATE bank_accounts SET connection_id=$1 WHERE id=$2", [connection, target.bank]);
+    const outgoing = await line(source, "2026-10-20", -7500, "PIX ENVIADO");
+    const incoming = await line(target, "2026-10-20", 7500, "PIX RECEBIDO");
+    assert.equal((await read()).pairs, 0);
+    assert.deepEqual((await numbers()).october, { income: "7500", expense: "7500" });
+    assert.equal((await reviewBankBatch(db, user, { month: "2026-10", currency: "BRL" })).eligible, 0);
+    const state = await readState(db, partner, "2026-10-01", "BRL", source.local, undefined, false);
+    const pending = state.bankPending.find((r) => r.id === outgoing)!;
+    assert.equal(pending.transfer_peer?.id, incoming);
+    assert.equal(pending.transfer_peer?.account, "Conta do Rui");
+    const review = { id: outgoing, version: pending.version, decision: "pair_transfer",
+      peer_id: incoming, peer_version: pending.transfer_peer!.version };
+    await assert.rejects(reviewBankTransaction(db, partner, { ...review, peer_version: review.peer_version + 1 }), /sugestão mudou/);
+    const saved = await reviewBankTransaction(db, partner, review);
+    const rows = await status();
+    assert.equal(rows.get(outgoing)?.event_id, saved.event_id);
+    assert.equal(rows.get(incoming)?.event_id, saved.event_id);
+    assert.equal(rows.get(incoming)?.kind, "transfer");
+    assert.deepEqual(await balances(), { [source.local]: "-7500", [target.local]: "7500" });
+    assert.deepEqual((await numbers()).october, { income: "0", expense: "0" });
+    await assert.rejects(reviewBankTransaction(db, user, review), /sugestão mudou/);
+    assert.equal((await read()).pairs, 0);
   } finally {
     await db.close();
   }

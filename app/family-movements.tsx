@@ -164,7 +164,11 @@ export function MovementsPanel({
   const pendingMeta = useMemo(() => {
     const m = new Map<
       string,
-      TriageRowMeta & { tagId: string | null; tagName: string | null }
+      TriageRowMeta & {
+        tagId: string | null;
+        tagName: string | null;
+        peer: State["bankPending"][number]["transfer_peer"];
+      }
     >();
     for (const r of state.bankPending) {
       const confirmKind: "income" | "expense" | null =
@@ -173,6 +177,8 @@ export function MovementsPanel({
           : r.group === "expense" || r.autospend
             ? "expense"
             : null;
+      const peer = r.transfer_peer;
+      const outgoing = BigInt(r.amount_cents) < 0n;
       m.set("bankpending:" + r.id, {
         bankId: r.id,
         version: r.version,
@@ -186,6 +192,12 @@ export function MovementsPanel({
         duplicate: r.duplicate,
         accountKind: r.account_kind,
         confirmKind,
+        peer,
+        transfer: peer ? {
+          origin: outgoing ? r.account_name : peer.account,
+          destination: outgoing ? peer.account : r.account_name,
+          peerDescription: peer.description,
+        } : null,
       });
     }
     return m;
@@ -306,6 +318,7 @@ export function MovementsPanel({
         (r) =>
           !r.blocked &&
           !r.duplicate &&
+          !r.transfer_peer &&
           r.account_kind !== "card" &&
           (r.group === "income" || r.group === "expense"),
       ),
@@ -994,6 +1007,22 @@ export function MovementsPanel({
                         busy={busy}
                         confirmState={actionState["confirm:" + row.id]}
                         onEditCategory={openCategorize}
+                        onConfirmTransfer={() => {
+                          const peer = bankMeta.peer;
+                          if (!peer) return;
+                          void runAction(
+                            () => postApi("banks/review", {
+                              id: bankMeta.bankId,
+                              version: bankMeta.version,
+                              decision: "pair_transfer",
+                              peer_id: peer.id,
+                              peer_version: peer.version,
+                            }),
+                            "Transferência confirmada entre as duas contas.",
+                            undefined,
+                            "confirm:" + row.id,
+                          );
+                        }}
                         onConfirm={() => {
                           if (!bankMeta.confirmKind) return;
                           void runAction(

@@ -366,3 +366,23 @@ test("a new observation cannot supersede recorded transfer or invoice evidence b
     }
   }
 });
+
+test("Pix entre membros sugere só um par mútuo e preserva renda ou gasto até a confirmação", () => {
+  const debit = row({ id: "debit", account_kind: "checking", amount_cents: "-7500" });
+  const credit = row({ id: "credit", owner_id: "partner", account_kind: "checking",
+    local_account_id: "partner-checking", amount_cents: "7500", description: "PIX RECEBIDO" });
+  const suggested = analyzeObservations([debit, credit], [], []);
+  assert.equal(suggested.get(debit.id)?.group, "expense");
+  assert.equal(suggested.get(credit.id)?.group, "income");
+  assert.equal(suggested.get(debit.id)?.household_transfer_peer, credit.id);
+  assert.equal(suggested.get(credit.id)?.household_transfer_peer, debit.id);
+  const ambiguous = { ...credit, id: "third", local_account_id: "third-account" };
+  for (const rows of [[debit, credit, ambiguous], [debit, { ...credit, status: "ignored" }],
+    [debit, { ...credit, provider_status: "PENDING" }], [debit, { ...credit, description: "ESTORNO" }]]) {
+    assert.ok([...analyzeObservations(rows, [], []).values()].every((a) => !a.household_transfer_peer));
+  }
+  const protectedIncome = analyzeObservations([debit, credit], [], [], [{
+    account_id: credit.local_account_id, match_text: "PIX RECEBIDO", label: "Renda", budget_offset: 0,
+  }]);
+  assert.equal(protectedIncome.get(debit.id)?.household_transfer_peer, undefined);
+});
