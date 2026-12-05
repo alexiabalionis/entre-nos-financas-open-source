@@ -5,8 +5,10 @@ import { assertLocal } from "../src/server/http.ts";
 import {
   postgresConfig,
   createPostgresDatabase,
+  openRemoteDatabase,
 } from "../src/server/postgres.ts";
-import type { Pool } from "pg";
+import { Pool } from "pg";
+import { openDatabase } from "../src/server/db.ts";
 import { readFile } from "node:fs/promises";
 test("hosted access fails closed; exact HTTPS origin and bootstrap token required", () => {
   const old = {
@@ -149,6 +151,53 @@ test("remote role migration preserves dollar quoting and accepts an existing saf
       ),
     );
     assert.equal((await db.query("SELECT 1 FROM accounts")).rows.length, 0);
+  } finally {
+    await db.close();
+  }
+});
+
+test("startup remoto recusa tabelas da família sem RLS habilitado e forçado", async (t) => {
+  const db = await openDatabase();
+  const connection = "postgresql://localhost/synthetic";
+  // Troca somente o transporte. A consulta de startup roda no catálogo real
+  // do PostgreSQL em memória com uma credencial de runtime sem privilégios.
+  t.mock.method(Pool.prototype, "query", (sql: string, params?: unknown[]) =>
+    db.query(sql, params),
+  );
+  t.mock.method(Pool.prototype, "end", async () => {});
+  const asRuntime = async (check: () => Promise<void>) => {
+    await db.exec("SET ROLE synthetic_runtime");
+    try {
+      await check();
+    } finally {
+      await db.exec("RESET ROLE");
+    }
+  };
+
+  try {
+    await db.exec(
+      "CREATE ROLE synthetic_runtime LOGIN INHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; " +
+        "GRANT family_runtime TO synthetic_runtime; REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+    );
+    await asRuntime(async () => {
+      const remote = await openRemoteDatabase(connection);
+      await remote.close();
+    });
+    for (const change of [
+      "ALTER TABLE accounts NO FORCE ROW LEVEL SECURITY",
+      "ALTER TABLE accounts DISABLE ROW LEVEL SECURITY",
+    ]) {
+      await db.exec(change);
+      await asRuntime(async () => {
+        await assert.rejects(
+          openRemoteDatabase(connection),
+          /Isolamento por família inseguro/,
+        );
+      });
+      await db.exec(
+        "ALTER TABLE accounts ENABLE ROW LEVEL SECURITY; ALTER TABLE accounts FORCE ROW LEVEL SECURITY",
+      );
+    }
   } finally {
     await db.close();
   }

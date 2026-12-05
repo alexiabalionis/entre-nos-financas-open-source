@@ -173,6 +173,24 @@ export async function openRemoteDatabase(connection: string) {
     ).rows[0];
     if (!role || role.unsafe)
       throw new Error("Papel financeiro inseguro; configuração recusada.");
+    // O catálogo inclui tabelas que só podem ser lidas após SET ROLE family_app.
+    // members dá suporte à autenticação e não integra este perímetro de RLS.
+    const rls = (
+      await db.query<{ unsafe: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1
+           FROM pg_catalog.pg_class c
+           JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+           JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
+           WHERE n.nspname='public' AND c.relkind IN ('r','p')
+             AND c.relname <> 'members'
+             AND a.attname='household_id' AND a.attnum > 0 AND NOT a.attisdropped
+             AND NOT (c.relrowsecurity AND c.relforcerowsecurity)
+         ) AS unsafe`,
+      )
+    ).rows[0];
+    if (!rls || rls.unsafe)
+      throw new Error("Isolamento por família inseguro. Verifique as políticas de RLS.");
     return db;
   } catch (error) {
     await pool.end();
