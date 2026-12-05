@@ -52,7 +52,7 @@ export async function readIncomeEntries(
     tx.query<{ id: string; kind: Kind; amount_cents: string; date: string; description: string }>(
       `SELECT id::text,kind,amount_cents::text,transaction_date::text AS date,description
        FROM economic_events
-       WHERE household_id=$1 AND currency='BRL'
+       WHERE household_id=$1 AND currency='BRL' AND cancelled_at IS NULL
          AND transaction_date>=$2::date AND transaction_date<$3::date`,
       [p.familyId, p.from, p.to],
     ),
