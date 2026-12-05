@@ -561,7 +561,7 @@ test("débito automático agendado da fatura não conta duas vezes", () => {
     run({
       bills: [makeBill({ card: "c1", due: "2026-11-26", bankTotal: 1183683n, bankClosed: true })],
       scheduled: [
-        makeSched({ id: "deb", cents: 1183683n, date: "2026-11-26", coverage: "not_covered" }),
+        makeSched({ id: "deb", cents: 1183683n, date: "2026-11-26", coverage: "not_covered", billPayment: true }),
         makeSched({ id: "outro", cents: 40000n, date: "2026-11-26", coverage: "not_covered" }),
       ],
     }),
@@ -571,11 +571,62 @@ test("débito automático agendado da fatura não conta duas vezes", () => {
   assert.equal(flows.get("sched:outro")?.cons.cents, 40000n);
 });
 
-test("agendamento com valor da fatura mas longe do vencimento continua saindo", () => {
+test("PIX independente conta junto com a fatura mesmo perto do vencimento e no mesmo valor", () => {
+  const flows = run({
+    bills: [makeBill({ card: "c1", bankTotal: 50000n, bankClosed: true })],
+    scheduled: [makeSched({ id: "pix-aluguel", cents: 50000n, date: "2026-11-19", coverage: "not_covered" })],
+  });
+  const projected = project({
+    today: BASE.today, horizonEnd: "2026-11-21", cushion: 0n, sConf: 120000n, flows,
+  });
+  assert.equal(projected.series.at(-1)?.cons, 20000n);
+});
+
+test("pagamento de fatura agendado permanece quando duas faturas são compatíveis", () => {
+  const flows = byKey(run({
+    bills: [
+      makeBill({ card: "c1", bankTotal: 50000n, bankClosed: true }),
+      makeBill({ card: "c2", bankTotal: 50000n, bankClosed: true }),
+    ],
+    scheduled: [makeSched({
+      id: "pagamento", cents: 50000n, date: "2026-11-19",
+      coverage: "not_covered", billPayment: true,
+    })],
+  }));
+  assert.equal(flows.get("sched:pagamento")?.cons.cents, 50000n);
+});
+
+test("dois pagamentos agendados competindo pela mesma fatura permanecem no caixa", () => {
+  const flows = byKey(run({
+    bills: [makeBill({ card: "c1", bankTotal: 50000n, bankClosed: true })],
+    scheduled: ["deb-a", "deb-b"].map(id => makeSched({
+      id, cents: 50000n, date: "2026-11-19", coverage: "not_covered", billPayment: true,
+    })),
+  }));
+  assert.equal(flows.get("sched:deb-a")?.cons.cents, 50000n);
+  assert.equal(flows.get("sched:deb-b")?.cons.cents, 50000n);
+});
+
+test("fatura em disputa permanece quando só um pagamento tem uma única candidata", () => {
+  const flows = byKey(run({
+    bills: [
+      makeBill({ card: "c1", bankTotal: 50000n, bankClosed: true }),
+      makeBill({ card: "c2", due: "2026-11-24", bankTotal: 50000n, bankClosed: true }),
+    ],
+    scheduled: [
+      makeSched({ id: "deb-unico", cents: 50000n, date: "2026-11-19", coverage: "not_covered", billPayment: true }),
+      makeSched({ id: "deb-ambiguo", cents: 50000n, date: "2026-11-22", coverage: "not_covered", billPayment: true }),
+    ],
+  }));
+  assert.equal(flows.get("sched:deb-unico")?.cons.cents, 50000n);
+  assert.equal(flows.get("sched:deb-ambiguo")?.cons.cents, 50000n);
+});
+
+test("pagamento de fatura agendado longe do vencimento continua saindo", () => {
   const flows = byKey(
     run({
       bills: [makeBill({ card: "c1", due: "2026-11-26", bankTotal: 50000n, bankClosed: true })],
-      scheduled: [makeSched({ id: "pix", cents: 50000n, date: "2026-11-15", coverage: "not_covered" })],
+      scheduled: [makeSched({ id: "pix", cents: 50000n, date: "2026-11-15", coverage: "not_covered", billPayment: true })],
     }),
   );
   assert.equal(flows.has("sched:pix"), true);

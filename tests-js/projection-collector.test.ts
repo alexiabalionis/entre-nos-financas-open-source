@@ -14,6 +14,7 @@ import {
   toProjectionWire,
 } from "../src/server/projection.ts";
 import { stalenessFrom } from "../src/server/projection-reads-cash.ts";
+import { bankWorld } from "./value-contracts-helpers.ts";
 import { seedIncomeOccurrence, seedIncomeSeries } from "./income-seed.ts";
 
 // F1a do Copiloto: o coletor readProjection lê o banco da família e monta a
@@ -550,4 +551,53 @@ test("F1a nomes: cada fluxo ganha label (nunca vazio) e category (null quando n�
   assert.ok(schedFlow, "fluxo da saída agendada");
   assert.equal(schedFlow!.label, "ENEL DISTRIBUICAO");
   assert.equal(schedFlow!.category, "Energia");
+});
+
+test("coletor mantém Pix independente e absorve pagamento de fatura identificado pelo banco", async () => {
+  const w = await bankWorld(db, "pix-fatura-projecao", TODAY);
+  await db.query("UPDATE accounts SET balance_confirmed_cents=120000 WHERE id=$1", [w.bank]);
+  await db.query(
+    "INSERT INTO manual_card_bills(household_id,account_id,month,amount_cents,due_date,paid,updated_by) VALUES($1,$2,'2026-11-01',50000,'2026-11-20',false,$3)",
+    [w.user.familyId, w.card, w.user.userId],
+  );
+  const pix = await w.pending({
+    local: w.bank, date: "2026-11-19", description: "PAGAMENTO FATURA ENERGIA",
+    cents: -50000, group: "card",
+  });
+  await db.query("UPDATE bank_transactions SET provider_status='PENDING',operation_type='PIX' WHERE id=$1", [pix]);
+  const checkProjection = async (cardPayment?: string) => {
+    const projection = await readProjection(db, w.user, { today: TODAY, horizonEnd: "2026-11-21" });
+    assert.equal(projection.series.at(-1)?.cons, 20000n);
+    const keys = new Set(projection.flows.map((flow) => flow.key));
+    assert.ok(keys.has(`sched:${pix}`));
+    if (cardPayment) assert.ok(!keys.has(`sched:${cardPayment}`));
+  };
+  await checkProjection();
+
+  await db.query(
+    "UPDATE bank_transactions SET description='Pagamento fatura cartão transporte' WHERE id=$1",
+    [pix],
+  );
+  await checkProjection();
+
+  const payment = await w.pending({
+    local: w.bank, date: "2026-11-20", description: "Débito autorizado", cents: -50000,
+  });
+  await db.query(
+    "UPDATE bank_transactions SET provider_status='PENDING',operation_type='PAGAMENTO_FATURA' WHERE id=$1",
+    [payment],
+  );
+  await checkProjection(payment);
+
+  await db.query(
+    "UPDATE bank_transactions SET operation_type='',description='Débito automático fatura cartão' WHERE id=$1",
+    [payment],
+  );
+  await checkProjection(payment);
+
+  await db.query(
+    "UPDATE bank_transactions SET description='Débito automático Fatura Person Mult Black' WHERE id=$1",
+    [payment],
+  );
+  await checkProjection(payment);
 });
