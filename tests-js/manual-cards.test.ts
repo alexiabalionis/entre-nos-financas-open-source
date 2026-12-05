@@ -134,11 +134,27 @@ test("manual card bills upsert without financial postings, isolate families, val
     assert.equal((await sendDueReminders(db)).sent, 1);
     await db.query("UPDATE push_subscriptions SET last_sent=NULL");
     await saveManualCard(db, u, { ...input, paid: true });
+    const oldBill = { amount_cents: "123456", due_date: today, paid: false };
+    const paidBill = { ...oldBill, paid: true };
+    await saveManualCard(db, u, { account_id: account, month, limit: "1400,00", expected_limit: "1000001" });
+    assert.equal((await readCards(db, u, month))[0].manual_bill?.paid, true);
+    await assert.rejects(saveManualCard(db, u, { ...input, expected_bill: oldBill }), /Outra pessoa/);
+    await assert.rejects(saveManualCard(db, u, input), /Outra pessoa/);
+    await assert.rejects(saveManualCard(db, u, {
+      account_id: account, month, amount: "", due_date: "", paid: false, expected_bill: paidBill,
+    }), /Remover fatura/);
     assert.equal((await sendDueReminders(db)).sent, 0);
-    await saveManualCard(db, u, { ...input, amount: "0,00", paid: false });
+    await saveManualCard(db, u, { ...input, amount: "0,00", paid: false, expected_bill: paidBill });
     assert.equal((await sendDueReminders(db)).sent, 0);
     c = (await readCards(db, u, month))[0];
     assert.equal(c.manual_bill?.amount_cents, "0");
+    const otherRemoval = await asUser(db, other.userId, (tx) => tx.query(
+      "DELETE FROM manual_card_bills WHERE account_id=$1 RETURNING account_id", [account],
+    ));
+    assert.equal(otherRemoval.rows.length, 0);
+    await saveManualCard(db, u, { account_id: account, month, remove_bill: true,
+      expected_bill: { amount_cents: "0", due_date: today, paid: false } });
+    assert.equal((await readCards(db, u, month))[0].manual_bill, null);
     assert.equal(await snapshot(), before);
   } finally {
     webpush.sendNotification = send;
