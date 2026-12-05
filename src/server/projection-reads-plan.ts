@@ -140,10 +140,7 @@ export async function readScheduled(
   return rows.map((r) => {
     const description = normalize(r.description);
     const operationType = normalize(r.operation_type);
-    // O Itaú abrevia o nome deste cartão no débito automático da fatura.
-    const identifiesCard =
-      /\bCARTAO\b/.test(description) ||
-      description === "DEBITO AUTOMATICO FATURA PERSON MULT BLACK";
+    const identifiesCard = /\bCARTAO\b/.test(description);
     return {
       id: r.id,
       cents: -BigInt(r.amount_cents),
