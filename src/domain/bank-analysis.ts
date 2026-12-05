@@ -24,6 +24,7 @@ export type Observation = {
   description: string;
   provider_id?: string | null;
   provider_status: string;
+  operation_type?: string;
   changed?: boolean;
   missing?: boolean;
   account_kind?: string;
@@ -313,7 +314,7 @@ export function analyzeObservations(
       r.status === "pending" && !r.event_id && !r.changed && !r.missing &&
       r.provider_status === "POSTED" && r.currency === "BRL" &&
       r.account_kind === "checking" && !!r.owner_id &&
-      /\bPIX\b/.test(normalize(r.description)) &&
+      (normalize(r.operation_type ?? "") === "PIX" || /\bPIX\b/.test(normalize(r.description))) &&
       (group === "income" || group === "expense")
     );
   });
@@ -331,7 +332,12 @@ export function analyzeObservations(
     const incoming = BigInt(r.amount_cents) > 0n ? r : peer;
     if (incomeRules.some((rule) => rule.account_id === incoming.local_account_id &&
       normalize(incoming.description).includes(normalize(rule.match_text)))) continue;
-    result.get(r.id)!.household_transfer_peer = peer.id;
+    const analysis = result.get(r.id)!;
+    analysis.household_transfer_peer = peer.id;
+    analysis.semantic = "Possível transferência entre membros do casal";
+    analysis.reason = "Há um Pix de sinal oposto, com o mesmo valor e na mesma data, na outra conta.";
+    analysis.decision = "Confirme se foi uma transferência entre vocês ou categorize o movimento separadamente.";
+    analysis.evidence.push(`${peer.transaction_date} · ${peer.description}`);
   }
   return result;
 }

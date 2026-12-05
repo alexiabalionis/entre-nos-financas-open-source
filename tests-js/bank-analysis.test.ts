@@ -376,6 +376,10 @@ test("Pix entre membros sugere só um par mútuo e preserva renda ou gasto até 
   assert.equal(suggested.get(credit.id)?.group, "income");
   assert.equal(suggested.get(debit.id)?.household_transfer_peer, credit.id);
   assert.equal(suggested.get(credit.id)?.household_transfer_peer, debit.id);
+  const providerTyped = { ...credit, description: "Titular fictício", operation_type: "PIX" };
+  const inferred = analyzeObservations([debit, providerTyped], [], []).get(debit.id);
+  assert.equal(inferred?.household_transfer_peer, providerTyped.id);
+  assert.match(inferred?.reason ?? "", /sinal oposto/);
   const ambiguous = { ...credit, id: "third", local_account_id: "third-account" };
   for (const rows of [[debit, credit, ambiguous], [debit, { ...credit, status: "ignored" }],
     [debit, { ...credit, provider_status: "PENDING" }], [debit, { ...credit, description: "ESTORNO" }]]) {
