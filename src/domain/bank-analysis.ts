@@ -24,6 +24,7 @@ export type Observation = {
   description: string;
   provider_id?: string | null;
   provider_status: string;
+  operation_type?: string;
   changed?: boolean;
   missing?: boolean;
   account_kind?: string;
@@ -57,8 +58,10 @@ export type Analysis = {
   staged_ids: string[];
   related_ids: string[];
   evidence: string[];
-  version: 2;
+  household_transfer_peer?: string;
+  version: typeof BANK_ANALYSIS_VERSION;
 };
+export const BANK_ANALYSIS_VERSION = 3;
 const distance = (a: string, b: string) =>
   Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
 const transfer = (s: string) => /PIX|TRANSFER|TED|DOC /.test(s);
@@ -178,7 +181,7 @@ export function analyzeObservations(
       staged_ids: old.map((e) => e.id),
       related_ids: [],
       evidence: old.map((e) => e.filename || "Extrato original"),
-      version: 2,
+      version: BANK_ANALYSIS_VERSION,
     };
     if (exact.length) {
       a.group = "history";
@@ -302,6 +305,39 @@ export function analyzeObservations(
               ? "Recebimento via Wise"
               : undefined;
     result.set(r.id, a);
+  }
+  // O mesmo valor e dia são indícios para conferência. Entre titulares
+  // diferentes, só a confirmação do casal muda os totais e cria o vínculo.
+  const pix = rows.filter((r) => {
+    const group = result.get(r.id)?.group;
+    return (
+      r.status === "pending" && !r.event_id && !r.changed && !r.missing &&
+      r.provider_status === "POSTED" && r.currency === "BRL" &&
+      r.account_kind === "checking" && !!r.owner_id &&
+      (normalize(r.operation_type ?? "") === "PIX" || /\bPIX\b/.test(normalize(r.description))) &&
+      (group === "income" || group === "expense")
+    );
+  });
+  const matching = new Map(pix.map((r) => [r.id, pix.filter((o) =>
+    o.local_account_id !== r.local_account_id &&
+    o.transaction_date === r.transaction_date &&
+    BigInt(o.amount_cents) === -BigInt(r.amount_cents),
+  )]));
+  for (const r of pix) {
+    const opts = matching.get(r.id)!;
+    if (opts.length !== 1) continue;
+    const peer = opts[0];
+    if (peer.owner_id === r.owner_id || matching.get(peer.id)?.length !== 1)
+      continue;
+    const incoming = BigInt(r.amount_cents) > 0n ? r : peer;
+    if (incomeRules.some((rule) => rule.account_id === incoming.local_account_id &&
+      normalize(incoming.description).includes(normalize(rule.match_text)))) continue;
+    const analysis = result.get(r.id)!;
+    analysis.household_transfer_peer = peer.id;
+    analysis.semantic = "Possível transferência entre membros do casal";
+    analysis.reason = "Há um Pix de sinal oposto, com o mesmo valor e na mesma data, na outra conta.";
+    analysis.decision = "Confirme se foi uma transferência entre vocês ou categorize o movimento separadamente.";
+    analysis.evidence.push(`${peer.transaction_date} · ${peer.description}`);
   }
   return result;
 }

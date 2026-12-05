@@ -1,7 +1,7 @@
 import { analyzeBanksTx } from "./bank-analysis.ts";
 import { syncBankEvents, backfillBankEvents } from "./bank-card-events.ts";
 import { readIncomeRules } from "./income-rules.ts";
-import { reviewGroups, type Analysis } from "../domain/bank-analysis.ts";
+import { BANK_ANALYSIS_VERSION, reviewGroups, type Analysis } from "../domain/bank-analysis.ts";
 import { randomUUID, createHash } from "node:crypto";
 import { z } from "zod";
 import type { Transaction } from "@electric-sql/pglite";
@@ -782,7 +782,9 @@ export async function reviewBankTransaction(
     .object({
       id: z.uuid(),
       version: z.number().int().positive(),
-      decision: z.enum(["link", "record", "ignore", "refresh"]),
+      decision: z.enum(["link", "record", "ignore", "refresh", "pair_transfer"]),
+      peer_id: z.uuid().optional(),
+      peer_version: z.number().int().positive().optional(),
       event_id: z.uuid().nullable().default(null),
       staged_id: z.uuid().nullable().default(null),
       kind: z
@@ -811,6 +813,59 @@ export async function reviewBankTransaction(
     .strict()
     .parse(raw);
   return asUser(db, u.userId, async (tx) => {
+    if (input.decision === "pair_transfer") {
+      if (!input.peer_id || !input.peer_version || input.peer_id === input.id)
+        throw new UserError("Escolha dois movimentos para confirmar a transferência.");
+      const rows = (await tx.query<BankTransaction>(
+        `SELECT *,transaction_date::text,amount_cents::text FROM bank_transactions
+         WHERE household_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
+        [u.familyId, [input.id, input.peer_id]],
+      )).rows;
+      const first = rows.find((r) => r.id === input.id);
+      const second = rows.find((r) => r.id === input.peer_id);
+      const today = settledToday();
+      if (
+        !first || !second || first.version !== input.version ||
+        second.version !== input.peer_version ||
+        first.analysis?.household_transfer_peer !== second.id ||
+        second.analysis?.household_transfer_peer !== first.id ||
+        first.local_account_id === second.local_account_id ||
+        first.transaction_date !== second.transaction_date ||
+        BigInt(first.amount_cents) === 0n ||
+        BigInt(first.amount_cents) !== -BigInt(second.amount_cents) ||
+        rows.some((r) => r.currency !== "BRL" || r.status !== "pending" ||
+          !!r.event_id || r.changed || r.missing ||
+          effectiveProviderStatus(r.provider_status, r.transaction_date, today) !== "POSTED")
+      ) throw new UserError("A sugestão mudou. Atualize o Extrato antes de confirmar.");
+
+      for (const row of rows) {
+        const found = await candidates(tx, u.familyId, row);
+        if (found.events.length || found.staged.length)
+          throw new UserError("Já existe uma possível correspondência no histórico. Confira o lançamento antes de vincular.");
+      }
+      const [source, target] = BigInt(first.amount_cents) < 0n ? [first, second] : [second, first];
+      const eventId = await createManualEventTx(tx, u, {
+        account_id: source.local_account_id,
+        date: source.transaction_date,
+        description: source.description,
+        amount: plainMoney(source.amount_cents),
+        kind: "transfer",
+        category_id: null,
+        counter_account_id: target.local_account_id,
+        counter_currency: null,
+        counter_amount: null,
+        related_event_id: null,
+        request_id: source.id,
+      });
+      await tx.query(
+        "UPDATE bank_transactions SET status='recorded',event_id=$1,version=version+1 WHERE household_id=$2 AND id=ANY($3::uuid[])",
+        [eventId, u.familyId, rows.map((r) => r.id)],
+      );
+      await recordAudit(tx, u.familyId, u.userId, "bank.review", source.id, {
+        decision: input.decision, peer: target.id,
+      });
+      return { ok: true, event_id: eventId };
+    }
     const row = (
       await tx.query<BankTransaction>(
         "SELECT *,transaction_date::text,amount_cents::text FROM bank_transactions WHERE id=$1 AND household_id=$2 FOR UPDATE",
@@ -1086,6 +1141,13 @@ export async function reviewBankBatch(db: Database, u: Identity, raw: unknown) {
          AND to_char(b.transaction_date,'YYYY-MM')=$3
          AND a.kind<>'card'
          AND b.analysis->>'group' IN ('income','expense')
+         AND NOT EXISTS (
+           SELECT 1 FROM bank_transactions p
+           WHERE p.household_id=b.household_id AND p.id=(b.analysis->>'household_transfer_peer')::uuid
+             AND p.analysis->>'household_transfer_peer'=b.id::text
+             AND p.status='pending' AND p.event_id IS NULL AND NOT p.changed AND NOT p.missing
+             AND ${settledSql("p")}
+         )
        ORDER BY b.transaction_date,b.id`,
       [u.familyId, input.currency, input.month],
     ),
@@ -1131,18 +1193,18 @@ export async function syncOwnBanks(db: Database, u: Identity) {
   // Regras de classificação novas (analysis.version) valem também para o que
   // já foi lido: reanalisa uma vez, sem esperar a próxima leitura do banco.
   const stale = await asUser(db, u.userId, async (tx) => {
-    const old = await tx.query(
-      "SELECT 1 FROM bank_transactions WHERE household_id=$1 AND coalesce((analysis->>'version')::int,0)<2 LIMIT 1",
-      [u.familyId],
+    const old = await tx.query<{ version: number }>(
+      "SELECT min(coalesce((analysis->>'version')::int,0)) AS version FROM bank_transactions WHERE household_id=$1 AND coalesce((analysis->>'version')::int,0)<$2 HAVING count(*)>0",
+      [u.familyId, BANK_ANALYSIS_VERSION],
     );
     if (!old.rows.length) return false;
     // Alterações do banco ainda à espera de revisão: segue a versão nova (a
     // mesma regra que storeObservations aplica daqui para frente).
-    const waiting = await tx.query<{ id: string; latest_snapshot: BankObservation }>(
+    const waiting = old.rows[0].version < 2 ? (await tx.query<{ id: string; latest_snapshot: BankObservation }>(
       "SELECT id,latest_snapshot FROM bank_transactions WHERE household_id=$1 AND status='pending' AND event_id IS NULL AND changed AND NOT missing AND latest_snapshot IS NOT NULL",
       [u.familyId],
-    );
-    for (const { id, latest_snapshot: v } of waiting.rows)
+    )).rows : [];
+    for (const { id, latest_snapshot: v } of waiting)
       await tx.query(
         "UPDATE bank_transactions SET provider_id=$1,transaction_date=$2,description=$3,amount_cents=$4,currency=$5,operation_type=$6,payload_hash=$7,latest_snapshot=NULL,changed=false,version=version+1 WHERE id=$8",
         [
