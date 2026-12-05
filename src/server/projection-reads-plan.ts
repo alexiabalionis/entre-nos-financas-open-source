@@ -1,4 +1,6 @@
 import type { Transaction } from "@electric-sql/pglite";
+import { billPayment } from "../domain/bank-analysis.ts";
+import { normalize } from "../domain/finance.ts";
 import type { ItemInput } from "../domain/projection-items.ts";
 import type {
   ReceiptInput,
@@ -120,9 +122,14 @@ export async function readScheduled(
       id: string;
       amount_cents: string;
       transaction_date: string;
+      description: string;
+      operation_type: string;
+      same_currency: boolean;
     }>(
-      `SELECT t.id,t.amount_cents::text,t.transaction_date::text
-       FROM bank_transactions t JOIN accounts a ON a.id=t.local_account_id
+      `SELECT t.id,t.amount_cents::text,t.transaction_date::text,t.description,t.operation_type,
+          a.currency=t.currency AS same_currency
+       FROM bank_transactions t JOIN accounts a
+         ON a.id=t.local_account_id AND a.household_id=t.household_id
        WHERE t.household_id=$1 AND ${includedInCashSql("a")} AND a.kind<>'card'
          AND t.status='pending' AND t.event_id IS NULL
          AND NOT t.changed AND NOT t.missing
@@ -130,13 +137,27 @@ export async function readScheduled(
       [familyId, today],
     )
   ).rows;
-  return rows.map((r) => ({
-    id: r.id,
-    cents: -BigInt(r.amount_cents),
-    date: r.transaction_date,
-    coverage:
-      snapshotDate !== null && r.transaction_date > snapshotDate
-        ? "not_covered"
-        : "unknown",
-  }));
+  return rows.map((r) => {
+    const description = normalize(r.description);
+    const operationType = normalize(r.operation_type);
+    // O Itaú abrevia o nome deste cartão no débito automático da fatura.
+    const identifiesCard =
+      /\bCARTAO\b/.test(description) ||
+      description === "DEBITO AUTOMATICO FATURA PERSON MULT BLACK";
+    return {
+      id: r.id,
+      cents: -BigInt(r.amount_cents),
+      date: r.transaction_date,
+      coverage:
+        snapshotDate !== null && r.transaction_date > snapshotDate
+          ? "not_covered"
+          : "unknown",
+      // O grupo "card" também é inferido para faturas de serviços.
+      billPayment:
+        r.same_currency &&
+        (operationType === "PAGAMENTO_FATURA" ||
+          (!/^(PIX|TED|DOC|TRANSFER)/.test(operationType) &&
+            identifiesCard && billPayment(description))),
+    };
+  });
 }

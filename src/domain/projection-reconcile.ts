@@ -73,23 +73,26 @@ export function reconcile(input: ReconcileInput): ReconciledFlow[] {
     ),
   );
 
-  // Débito automático da fatura agendado na conta corrente: é o pagamento da
-  // própria fatura, não uma saída a mais. Casa por valor exato e até 3 dias do
-  // vencimento; cada fatura absorve um agendamento só.
+  // Valor e data só ligam um débito identificado como pagamento a uma fatura
+  // quando ambos têm uma única correspondência.
   const billFlows = flows.filter((f) => f.key.startsWith("bill:") && !f.key.includes(":sched:"));
-  const absorbed = new Set<string>();
+  const candidatesPerBill = new Map<string, number>();
+  const uniqueBillBySchedule = new Map<string, string>();
   for (const item of input.scheduled) {
-    const bill = billFlows.find(
-      (f) =>
-        !absorbed.has(f.key) &&
-        f.cons.cents === item.cents &&
-        Math.abs(diffDays(f.cons.date, dateOnly(item.date))) <= 3,
+    if (!item.billPayment || item.coverage === "covered") continue;
+    const date = dateOnly(item.date);
+    const candidates = billFlows.filter(
+      (f) => f.cons.cents === item.cents && Math.abs(diffDays(f.cons.date, date)) <= 3,
     );
-    if (bill) {
-      absorbed.add(bill.key);
-      continue;
+    for (const candidate of candidates) {
+      candidatesPerBill.set(candidate.key, (candidatesPerBill.get(candidate.key) ?? 0) + 1);
     }
-    flows.push(...reconcileScheduled(item, today));
+    if (candidates.length === 1) uniqueBillBySchedule.set(item.id, candidates[0].key);
+  }
+  for (const item of input.scheduled) {
+    const billKey = uniqueBillBySchedule.get(item.id);
+    if (!billKey || candidatesPerBill.get(billKey) !== 1)
+      flows.push(...reconcileScheduled(item, today));
   }
 
   for (const item of input.receipts)

@@ -11,6 +11,7 @@ export type ScheduledInput = {
   cents: bigint;
   date: Day;
   coverage: "covered" | "not_covered" | "unknown";
+  billPayment?: boolean;
 };
 
 export type ReceiptInput = {
