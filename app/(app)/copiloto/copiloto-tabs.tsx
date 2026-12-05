@@ -73,7 +73,7 @@ export function CopilotoTabs({ future }: { future: ReactNode; now?: ReactNode })
             Metas, reservas e simulações antes de decidir.
           </p>
         </div>
-        <Segmented label="Parte do Copiloto" value={tab} options={TABS} onChange={pick} />
+        <Segmented label="Seção de Planos" value={tab} options={TABS} onChange={pick} />
       </div>
       {future}
     </TabContext.Provider>

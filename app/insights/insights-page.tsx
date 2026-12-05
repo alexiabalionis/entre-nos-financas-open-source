@@ -33,7 +33,7 @@ export function InsightsPage() {
             Hábitos
           </h1>
           <p className="mt-0.5 text-[0.875rem] text-ink-2">
-            O que entra, o que sai e para onde vai o dinheiro.
+            Escolha o que explorar e veja padrões reais dos seus gastos.
           </p>
         </div>
         <MonthHeader

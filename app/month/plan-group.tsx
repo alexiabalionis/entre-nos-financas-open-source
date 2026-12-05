@@ -1,6 +1,7 @@
 "use client";
 
 import type { Data, MonthItem } from "../hooks/use-month-data.ts";
+import type { Action } from "../hooks/use-action.ts";
 import { money } from "../lib/money.ts";
 import { CategoryIcon } from "../family-categories";
 import { brDate } from "../../src/domain/format.ts";
@@ -11,6 +12,7 @@ import { AccordionGroup } from "../ds/accordion-group.tsx";
 import { Button } from "../ds/button";
 import { Icon } from "../ds/svg-icon";
 import { StatusChip } from "../ds/status-chip";
+import { IncomeReceiptPicker, type IncomeReceipt } from "./income-receipts.tsx";
 import {
   fixedSubtitle,
   isLegacyFixed,
@@ -36,6 +38,11 @@ export function PlanGroup({
   busy,
   reader,
   flat = true,
+  incomeReceipts = [],
+  action,
+  onOpenRules,
+  onOpenMonth,
+  onReload,
   onCheck,
   onOpenItem,
   onAdd,
@@ -50,11 +57,28 @@ export function PlanGroup({
   busy: boolean;
   reader: boolean;
   flat?: boolean;
+  incomeReceipts?: IncomeReceipt[];
+  action?: Action;
+  onOpenRules?: () => void;
+  onOpenMonth?: (month: string) => void;
+  onReload?: () => Promise<void>;
   onCheck: (item: MonthItem) => void;
   onOpenItem: (item: MonthItem) => void;
   onAdd: () => void;
 }) {
   const groupItems = itemsInGroup(items, group.id);
+  const pendingReceipts =
+    group.id === "income"
+      ? incomeReceipts.filter(
+          (r) =>
+            r.state === "review" &&
+            r.item_status !== "done" &&
+            r.item_event_id === null,
+        )
+      : [];
+  const extraReceipts = pendingReceipts.filter(
+    (r) => !groupItems.some((i) => i.id === r.monthly_item_id),
+  );
   const plannedSum = plannedTotal(groupItems, false);
   const paidSum = plannedTotal(groupItems, true);
   const doneCount = groupItems.filter((i) => i.status === "done").length;
@@ -69,14 +93,22 @@ export function PlanGroup({
         : ["pago", "pagos"];
 
   const badge =
-    groupItems.length > 0 ? (
+    groupItems.length > 0 || pendingReceipts.length > 0 ? (
       <span className="inline-flex flex-wrap items-center gap-1.5">
-        <StatusChip
-          tone={doneCount === groupItems.length ? "ok" : "neutral"}
-          label={`${doneCount}/${groupItems.length} ${doneCount === 1 ? singular : plural}`}
-        />
+        {groupItems.length > 0 ? (
+          <StatusChip
+            tone={doneCount === groupItems.length ? "ok" : "neutral"}
+            label={`${doneCount}/${groupItems.length} ${doneCount === 1 ? singular : plural}`}
+          />
+        ) : null}
         {linkableCount > 0 ? (
           <StatusChip tone="accent" label={`${linkableCount} p/ vincular`} />
+        ) : null}
+        {pendingReceipts.length > 0 ? (
+          <StatusChip
+            tone="warn"
+            label={`${pendingReceipts.length} p/ conferir`}
+          />
         ) : null}
       </span>
     ) : undefined;
@@ -111,6 +143,9 @@ export function PlanGroup({
             const unlinkedPaidCents = paidWithoutEntryCents(i);
             const showLinkButton =
               !reader && !isCounted && i.candidates.length > 0;
+            const matchedReceipt = pendingReceipts.find(
+              (r) => r.monthly_item_id === i.id,
+            );
             const hasStatusRow =
               isCounted ||
               unlinkedPaidCents > 0n ||
@@ -119,6 +154,7 @@ export function PlanGroup({
             const hasMetaStrip =
               isSeriesBill(i) ||
               hasStatusRow ||
+              !!matchedReceipt ||
               (i.derived && i.category_id && !hidden);
             return (
               <article
@@ -186,7 +222,10 @@ export function PlanGroup({
                                   ? "Janela aproximada até "
                                   : "Recebimento previsto em ") +
                                 brDate(i.funding.expected_date)}{" "}
-                            · financia este mês. {i.funding.note}
+                            · financia este mês.
+                            {!done && !isCounted && i.funding.note
+                              ? ` ${i.funding.note}`
+                              : ""}
                           </span>
                         )}
                       </span>
@@ -208,7 +247,36 @@ export function PlanGroup({
                     {hasStatusRow && (
                       <div className="flex flex-wrap items-center gap-2">
                         {isCounted ? (
-                          <StatusChip tone="ok" icon="✓" label="Contabilizado" />
+                          <>
+                            <StatusChip tone="ok" icon="✓" label="Contabilizado" />
+                            {i.linked && (
+                              <>
+                                <span className="min-w-0 truncate text-xs text-muted">
+                                  {brDate(i.linked.transaction_date)} · {i.linked.name}
+                                </span>
+                                <span className="font-numeric text-xs tabular-nums text-muted">
+                                  {money(
+                                    (BigInt(i.linked.amount_cents) < 0n
+                                      ? -BigInt(i.linked.amount_cents)
+                                      : BigInt(i.linked.amount_cents)
+                                    ).toString(),
+                                    currency,
+                                    hidden,
+                                  )}
+                                </span>
+                                {!reader && (
+                                  <Button
+                                    variant="quiet"
+                                    size="sm"
+                                    disabled={busy}
+                                    onClick={() => onCheck(i)}
+                                  >
+                                    Trocar
+                                  </Button>
+                                )}
+                              </>
+                            )}
+                          </>
                         ) : unlinkedPaidCents > 0n ? (
                           <>
                             <StatusChip tone="warn" label="Marcado sem extrato" />
@@ -230,6 +298,23 @@ export function PlanGroup({
                         )}
                       </div>
                     )}
+                    {matchedReceipt &&
+                      action &&
+                      onOpenRules &&
+                      onOpenMonth &&
+                      onReload && (
+                        <IncomeReceiptPicker
+                          receipt={matchedReceipt}
+                          inline
+                          hidden={hidden}
+                          busy={busy}
+                          reader={reader}
+                          action={action}
+                          onOpenRules={onOpenRules}
+                          onOpenMonth={onOpenMonth}
+                          onReload={onReload}
+                        />
+                      )}
                     {i.derived && i.category_id && !hidden && (
                       <details className="rounded-xl border border-border bg-surface-2/50 px-3 py-2">
                         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-muted [&::-webkit-details-marker]:hidden">
@@ -265,9 +350,31 @@ export function PlanGroup({
             );
           })}
         </div>
-      ) : (
+      ) : extraReceipts.length === 0 ? (
         <p className="ds-caption py-2">Ainda não há itens planejados.</p>
-      )}
+      ) : null}
+
+      {extraReceipts.length > 0 &&
+        action &&
+        onOpenRules &&
+        onOpenMonth &&
+        onReload && (
+          <div className="flex flex-col gap-2">
+            {extraReceipts.map((r) => (
+              <IncomeReceiptPicker
+                key={r.occurrence_id}
+                receipt={r}
+                hidden={hidden}
+                busy={busy}
+                reader={reader}
+                action={action}
+                onOpenRules={onOpenRules}
+                onOpenMonth={onOpenMonth}
+                onReload={onReload}
+              />
+            ))}
+          </div>
+        )}
 
       <div className="pt-1">
         <Button

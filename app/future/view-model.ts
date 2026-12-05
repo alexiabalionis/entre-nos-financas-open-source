@@ -13,6 +13,7 @@ import {
 } from "../../src/domain/future-months.ts";
 import { formatCents, formatReais, formatSignedReais, toReais, maskMoney } from "../lib/cents.ts";
 import type { BarLayer, CalcLine, DiffRow, Lane, RailItem } from "../ds/types.ts";
+import type { ReceiptItem } from "../ds/receipt-list.tsx";
 import { cardLayerColor, categoryLayerColor, goalColor, outrasLayerColor } from "./colors.ts";
 
 // Modelos de visualização do Futuro: toda a conta que os componentes precisam,
@@ -378,6 +379,124 @@ export function headline(
   };
 }
 
+export type HeroHeadline = {
+  lead: string;
+  detail: string;
+  inspectIndex: number | null;
+  tailNote?: { text: string; monthLabel: string; index: number };
+};
+
+/**
+ * Mês corrente após o recebimento (sem entradas previstas até o fim do mês),
+ * em que o gasto dos últimos dias deixa `free < 0` mas o saldo em conta segue
+ * positivo o mês inteiro: nada está "faltando".
+ */
+export function isCurrentMonthTail(input: FutureInput, row: FutureRow | undefined): boolean {
+  if (!row || row.month !== input.startMonth) return false;
+  if (row.free >= 0n || row.cash.low.cents < 0n || row.cash.closing < 0n) return false;
+  const remainingIncome = sumBy(
+    input.income.filter((a) => a.month === row.month),
+    (a) => a.cents,
+  );
+  return remainingIncome === 0n;
+}
+
+/** Manchete do topo da tela: evita "falta X" quando o saldo cobre ou é só o resto do mês atual. */
+export function heroHeadline(
+  input: FutureInput,
+  result: FutureResult,
+  months: number,
+  hidden = false,
+): HeroHeadline {
+  const rows = result.rows.slice(0, months);
+  const tail0 = isCurrentMonthTail(input, rows[0]) ? rows[0] : null;
+  const tailNote = tail0
+    ? {
+        text: `Até o fim de ${monthShort(tail0.month)}, ainda saem cerca de ${formatCents(-tail0.free, hidden)} do saldo em conta (fecha em ${formatCents(tail0.cash.closing, hidden)}).`,
+        monthLabel: monthShort(tail0.month),
+        index: 0,
+      }
+    : undefined;
+
+  const evalRows = tail0 && rows.length > 1 ? rows.slice(1) : rows;
+  const indexOffset = tail0 && rows.length > 1 ? 1 : 0;
+  const withTail = (h: Omit<HeroHeadline, "tailNote">): HeroHeadline =>
+    tailNote ? { ...h, tailNote } : h;
+
+  // Regra 0: o saldo fica negativo em algum dia (mesmo que o mês feche no azul).
+  const dip = evalRows.find((r) => r.cash.low.cents < 0n && r.free >= 0n);
+  if (dip && !evalRows.some((r) => r.free < 0n && r.month <= dip.month)) {
+    return withTail({
+      lead: `Em ${ddmm(dip.cash.low.date)} o saldo fica em ${formatCents(dip.cash.low.cents, hidden)}.`,
+      detail: "O mês fecha no azul, mas as contas vencem antes do dinheiro entrar. Veja o mês dia a dia.",
+      inspectIndex: indexOffset + evalRows.indexOf(dip),
+    });
+  }
+
+  // Regra 1: mês realmente apertado (exclui a cauda do mês corrente já explicada em tailNote).
+  const tight = tail0 && rows.length === 1 ? undefined : evalRows.find((r) => r.free < 0n);
+  if (tight) {
+    const inspectIndex = indexOffset + evalRows.indexOf(tight);
+    if (tight.cash.closing >= 0n) {
+      return withTail({
+        lead: `Em ${monthShort(tight.month)} saem ${formatCents(-tight.free, hidden)} a mais do que entra.`,
+        detail: `A diferença sai do saldo em conta, que ainda fecha o mês em ${formatCents(tight.cash.closing, hidden)}.`,
+        inspectIndex,
+      });
+    }
+    return withTail({
+      lead: `Em ${monthShort(tight.month)} falta ${formatCents(-tight.free, hidden)}.`,
+      detail: `O saldo em conta não cobre e fecha em ${formatCents(tight.cash.closing, hidden)}. Veja o que dá para ajustar.`,
+      inspectIndex,
+    });
+  }
+
+  // Regra 2: objetivo que completa dentro do horizonte (o mais cedo; empate: prioridade).
+  const reached = input.goals
+    .filter((g) => g.status === "active" && g.saved < g.target)
+    .flatMap((g) => {
+      const at = result.reach[g.id] ?? null;
+      return at !== null && rows.some((r) => r.month === at) ? [{ g, at }] : [];
+    })
+    .sort((a, b) => a.at.localeCompare(b.at) || a.g.priority - b.g.priority)[0];
+  if (reached) {
+    const monthly = plannedAt(reached.g.plans, input.startMonth);
+    return withTail({
+      lead: `${reached.g.name} completa em ${monthLong(reached.at)}.`,
+      detail:
+        monthly > 0n
+          ? `Mantendo ${formatCents(monthly, hidden)}/mês, como no plano.`
+          : "Sem aporte mensal, só com o que já está guardado.",
+      inspectIndex: null,
+    });
+  }
+
+  // Regra 3: objetivos ativos sem aporte planejado no período avaliado.
+  const active = input.goals.filter((g) => g.status === "active" && g.saved < g.target);
+  const unplanned =
+    active.length > 0 && evalRows.every((r) => active.every((g) => (r.goalIn[g.id] ?? 0n) === 0n));
+  if (unplanned && evalRows.length) {
+    const low = evalRows.reduce((a, b) => (b.free < a.free ? b : a));
+    return withTail({
+      lead:
+        active.length === 1
+          ? `${active[0].name} ainda não tem aporte planejado.`
+          : "Nenhum objetivo tem aporte planejado.",
+      detail:
+        low.free >= 0n
+          ? `O mês mais apertado (${monthShort(low.month)}) ainda deixa ${formatCents(low.free, hidden)} de folga. Dá para decidir quanto vai para cada objetivo.`
+          : result.viability.detail,
+      inspectIndex: null,
+    });
+  }
+
+  return withTail({
+    lead: `Nenhum objetivo completa ${months === 1 ? "no próximo mês" : `nos próximos ${months} meses`}.`,
+    detail: result.viability.detail,
+    inspectIndex: null,
+  });
+}
+
 /** Diferenças do rascunho, prontas para DiffList. */
 export function diffRows(diff: DiffItem[], hidden = false): DiffRow[] {
   return diff.map((d) => ({
@@ -632,4 +751,549 @@ function withEveryday(c: FutureRow["cash"], hidden: boolean): CashRow[] {
 /** Primeiro mês do horizonte em que o saldo fica negativo em algum dia. */
 export function firstCashDip(result: FutureResult, months: number): FutureRow | null {
   return result.rows.slice(0, months).find((r) => r.cash.low.cents < 0n) ?? null;
+}
+
+// ------------------------------------------------------------------ faixa do horizonte
+
+export type SnapshotTone = "danger" | "warn" | "ok" | "neutral";
+export type SnapshotItem = { label: string; value: string; sub: string; tone: SnapshotTone };
+
+/**
+ * Três números que mudam com o horizonte escolhido (3 meses a 3 anos): o menor
+ * saldo em conta, a próxima fatura e quantas metas completam no período.
+ */
+export function horizonSnapshot(
+  input: FutureInput,
+  result: FutureResult,
+  months: number,
+  hidden = false,
+): { lowestCash: SnapshotItem; nextCardBill: SnapshotItem; goalsProgress: SnapshotItem } {
+  const rows = result.rows.slice(0, months);
+
+  // a) Menor saldo em conta em algum dia do período.
+  let lowestCash: SnapshotItem = { label: "Menor saldo no período", value: formatCents(0n, hidden), sub: "Sem projeção", tone: "neutral" };
+  if (rows.length) {
+    const low = rows.reduce((a, b) => (b.cash.low.cents < a.cash.low.cents ? b : a)).cash.low;
+    const sameYear = low.date.slice(0, 4) === input.startMonth.slice(0, 4);
+    lowestCash = {
+      label: "Menor saldo no período",
+      value: formatCents(low.cents, hidden),
+      sub: `em ${ddmm(low.date)}${sameYear ? "" : `/${low.date.slice(2, 4)}`}`,
+      tone: low.cents < 0n ? "danger" : "neutral",
+    };
+  }
+
+  // b) Próxima fatura do cartão.
+  const bill = rows.find((r) => r.card > 0n);
+  const nextCardBill: SnapshotItem = bill
+    ? { label: "Próxima fatura", value: formatCents(bill.card, hidden), sub: `em ${monthShort(bill.month)}`, tone: "neutral" }
+    : { label: "Próxima fatura", value: formatCents(0n, hidden), sub: "Sem fatura prevista", tone: "neutral" };
+
+  // c) Metas ativas que já estão completas ou completam dentro do período.
+  const active = input.goals
+    .filter((g) => g.status === "active" && g.target > 0n)
+    .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+  let goalsProgress: SnapshotItem;
+  if (active.length === 0) {
+    goalsProgress = { label: "Metas no horizonte", value: "Nenhuma", sub: "Crie uma meta abaixo", tone: "neutral" };
+  } else {
+    const inHorizon = (at: string | null) => at !== null && rows.some((r) => r.month === at);
+    const pending = active.filter((g) => !(g.saved >= g.target || inHorizon(result.reach[g.id] ?? null)));
+    const done = active.length - pending.length;
+    const next = pending[0];
+    const at = next ? (result.reach[next.id] ?? null) : null;
+    goalsProgress = {
+      label: "Metas no horizonte",
+      value: `${done} de ${active.length}`,
+      sub: !next
+        ? "Todas cabem no período"
+        : at !== null
+          ? `${next.name} completa só em ${monthShort(at)}`
+          : `${next.name} não completa no período`,
+      tone: !next ? "ok" : done > 0 ? "neutral" : "warn",
+    };
+  }
+
+  return { lowestCash, nextCardBill, goalsProgress };
+}
+
+// ------------------------------------------------------------------ comprovantes do cálculo
+
+export type BalanceBridgeReceipt = {
+  title: string;
+  subtitle: string;
+  items: ReceiptItem[];
+  note?: string;
+};
+
+/**
+ * Comprovante "Como chegamos no saldo": liga a última leitura do banco ao
+ * saldo livre de hoje e ao fechamento previsto do mês corrente.
+ */
+export function balanceBridgeReceipt(
+  input: FutureInput,
+  result: FutureResult,
+  hidden = false,
+): BalanceBridgeReceipt | null {
+  const r0 = result.rows[0];
+  if (!r0) return null;
+
+  const sameAccountGoals = input.goals.filter(
+    (g) => g.location === "same_account" && g.saved > 0n,
+  );
+  const separated = sumBy(sameAccountGoals, (g) => g.saved);
+  const bankBalance = input.startBalance + separated;
+  const snapshotLabel = input.snapshotDate ? ddmm(input.snapshotDate) : null;
+
+  const items: ReceiptItem[] = [];
+  if (separated > 0n) {
+    items.push(
+      {
+        key: "bank-read",
+        label: "Saldo lido no banco",
+        value: formatCents(bankBalance, hidden),
+        badge: { label: "Confirmado", tone: "ok" },
+        sub: snapshotLabel ? `Lido em ${snapshotLabel}` : "Sem data de leitura",
+      },
+      {
+        key: "same-account-reserves",
+        op: "−",
+        label: "Separado em reservas na conta",
+        value: formatCents(separated, hidden),
+        badge: { label: "Reservado", tone: "accent" },
+        sub: sameAccountGoals.map((g) => g.name).join(", "),
+      },
+      {
+        key: "free-today",
+        kind: "subtotal",
+        op: "=",
+        label: "Saldo livre hoje",
+        value: formatCents(input.startBalance, hidden),
+      },
+    );
+  } else {
+    items.push({
+      key: "free-today",
+      label: "Saldo livre lido no banco",
+      value: formatCents(input.startBalance, hidden),
+      badge: { label: "Confirmado", tone: "ok" },
+      sub: snapshotLabel ? `Lido em ${snapshotLabel}` : "Sem saldo confirmado — parte de zero",
+    });
+  }
+
+  const incomeItems = input.income.filter((a) => a.month === r0.month);
+  const income = sumBy(incomeItems, (a) => a.cents);
+  const fixedItems = input.fixed.filter((a) => a.month === r0.month);
+  const fixed = sumBy(fixedItems, (a) => a.cents);
+  const everyday = income - fixed - r0.preCard;
+  const goalTotal = Object.values(r0.goalIn).reduce((s, v) => s + v, 0n);
+
+  if (income > 0n) {
+    items.push({
+      key: "income-left",
+      op: "+",
+      label: `Entradas previstas até o fim de ${monthShort(r0.month)}`,
+      value: formatCents(income, hidden),
+      badge: { label: "Previsto", tone: "neutral" },
+    });
+  }
+  if (fixed > 0n) {
+    const fixedLabels = fixedItems
+      .flatMap((m) => m.items.map((l) => l.label))
+      .slice(0, 3);
+    items.push({
+      key: "fixed-open",
+      op: "−",
+      label: "Contas fixas pendentes",
+      value: formatCents(fixed, hidden),
+      badge: { label: "Previsto", tone: "neutral" },
+      sub: fixedLabels.length ? fixedLabels.join(", ") : undefined,
+    });
+  }
+  if (everyday > 0n) {
+    items.push({
+      key: "everyday-rest",
+      op: "−",
+      label: `Dia a dia estimado até ${ddmm(r0.cash.to)}`,
+      value: formatCents(everyday, hidden),
+      badge: { label: "Estimado", tone: "warn" },
+    });
+  }
+  if (r0.card > 0n) {
+    items.push({
+      key: "card-bill",
+      op: "−",
+      label: "Fatura do cartão",
+      value: formatCents(r0.card, hidden),
+      badge: { label: "Previsto", tone: "neutral" },
+    });
+  }
+  if (r0.shocks > 0n) {
+    items.push({
+      key: "shocks",
+      op: "−",
+      label: "Imprevistos",
+      value: formatCents(r0.shocks, hidden),
+      badge: { label: "Previsto", tone: "neutral" },
+    });
+  }
+  if (goalTotal > 0n) {
+    items.push({
+      key: "goal-in",
+      op: "−",
+      label: "Aportes planejados",
+      value: formatCents(goalTotal, hidden),
+      badge: { label: "Previsto", tone: "accent" },
+    });
+  }
+
+  items.push({
+    key: "closing",
+    kind: "total",
+    op: "=",
+    label: `Saldo livre previsto em ${ddmm(r0.cash.to)}`,
+    value: formatCents(r0.cash.closing, hidden),
+    valueTone: r0.cash.closing < 0n ? "danger" : "ink",
+  });
+
+  const notes: string[] = [];
+  if (r0.cash.everydayOnCard > 0n) {
+    notes.push(
+      `Compras do dia a dia no cartão (${formatCents(r0.cash.everydayOnCard, hidden)}) saem da conta na fatura do mês seguinte.`,
+    );
+  }
+  const outsideGoals = input.goals.some(
+    (g) => g.location !== "same_account" && g.saved > 0n,
+  );
+  if (outsideGoals) {
+    notes.push("Reservas fora desta conta não são descontadas do saldo livre.");
+  }
+
+  return {
+    title: "Como chegamos no saldo",
+    subtitle: `Ponte entre o saldo lido no banco e o fechamento de ${monthShort(r0.month)}.`,
+    items,
+    ...(notes.length ? { note: notes.join(" ") } : {}),
+  };
+}
+
+export type LowestCashReceipt = {
+  title: string;
+  subtitle: string;
+  monthIndex: number;
+  items: ReceiptItem[];
+  note?: string;
+};
+
+/**
+ * Comprovante do menor saldo previsto no horizonte escolhido.
+ */
+export function lowestCashReceipt(
+  input: FutureInput,
+  result: FutureResult,
+  months: number,
+  hidden = false,
+): LowestCashReceipt | null {
+  const rows = result.rows.slice(0, months);
+  if (rows.length === 0) return null;
+  let monthIndex = 0;
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i].cash.low.cents < rows[monthIndex].cash.low.cents) monthIndex = i;
+  }
+  const lowRow = rows[monthIndex];
+  const lowDate = lowRow.cash.low.date;
+  const upToLow = lowRow.cash.events.filter((e) => e.date <= lowDate);
+
+  const items: ReceiptItem[] = [
+    {
+      key: "opening",
+      label: `Abre ${monthShort(lowRow.month)} com`,
+      value: formatCents(lowRow.cash.opening, hidden),
+      badge: {
+        label: monthIndex === 0 ? "Confirmado" : "Previsto",
+        tone: monthIndex === 0 ? "ok" : "neutral",
+      },
+      sub: monthIndex === 0 && input.snapshotDate ? `Base em ${ddmm(input.snapshotDate)}` : undefined,
+    },
+  ];
+
+  const eventsSum = upToLow.reduce((s, e) => s + e.cents, 0n);
+  if (upToLow.length <= 6) {
+    upToLow.forEach((e, idx) => {
+      items.push({
+        key: `ev:${e.date}:${idx}`,
+        op: e.cents >= 0n ? "+" : "−",
+        label: e.label,
+        value: formatCents(e.cents < 0n ? -e.cents : e.cents, hidden),
+        sub: ddmm(e.date),
+        badge: { label: "Previsto", tone: "neutral" },
+        valueTone: e.cents >= 0n ? "ok" : "ink",
+      });
+    });
+  } else {
+    const ranked = upToLow
+      .map((e, idx) => ({ e, idx, abs: e.cents < 0n ? -e.cents : e.cents }))
+      .sort((a, b) => (b.abs > a.abs ? 1 : b.abs < a.abs ? -1 : a.idx - b.idx));
+    const top = ranked.slice(0, 5).sort((a, b) => a.idx - b.idx);
+    const rest = ranked.slice(5);
+    const restSum = rest.reduce((s, x) => s + x.e.cents, 0n);
+    top.forEach(({ e, idx }) => {
+      items.push({
+        key: `ev:${e.date}:${idx}`,
+        op: e.cents >= 0n ? "+" : "−",
+        label: e.label,
+        value: formatCents(e.cents < 0n ? -e.cents : e.cents, hidden),
+        sub: ddmm(e.date),
+        badge: { label: "Previsto", tone: "neutral" },
+        valueTone: e.cents >= 0n ? "ok" : "ink",
+      });
+    });
+    if (restSum !== 0n) {
+      items.push({
+        key: "ev:others",
+        op: restSum >= 0n ? "+" : "−",
+        label: `Outros ${rest.length} movimentos`,
+        value: formatCents(restSum < 0n ? -restSum : restSum, hidden),
+        badge: { label: "Previsto", tone: "neutral" },
+        valueTone: restSum >= 0n ? "ok" : "ink",
+      });
+    }
+  }
+
+  const everydaySoFar = lowRow.cash.opening + eventsSum - lowRow.cash.low.cents;
+  if (everydaySoFar >= 100n) {
+    items.push({
+      key: "everyday-until-low",
+      op: "−",
+      label: `Dia a dia até ${ddmm(lowDate)}`,
+      value: formatCents(everydaySoFar, hidden),
+      badge: { label: "Estimado", tone: "warn" },
+    });
+  }
+
+  items.push({
+    key: "low-total",
+    kind: "total",
+    op: "=",
+    label: `Menor saldo em ${ddmm(lowDate)}`,
+    value: formatCents(lowRow.cash.low.cents, hidden),
+    valueTone: lowRow.cash.low.cents < 0n ? "danger" : "ink",
+  });
+
+  const nextIncome = lowRow.cash.events.find(
+    (e) => e.kind === "entrada" && e.date > lowDate,
+  );
+  const note = nextIncome
+    ? `Depois disso entra ${nextIncome.label} (${formatCents(nextIncome.cents, hidden)} em ${ddmm(nextIncome.date)}), e o mês fecha em ${formatCents(lowRow.cash.closing, hidden)}.`
+    : undefined;
+
+  return {
+    title: "Menor saldo no período",
+    subtitle: `Caminho do saldo até ${ddmm(lowDate)} (${monthShort(lowRow.month)}).`,
+    monthIndex,
+    items,
+    note,
+  };
+}
+
+export type NextCardBillReceipt = {
+  title: string;
+  subtitle: string;
+  monthIndex: number;
+  summaryItems: ReceiptItem[];
+  detailItems: ReceiptItem[];
+};
+
+/**
+ * Comprovante da próxima fatura do cartão: agrupa por origem (banco, aberto,
+ * parcelas, recorrentes) e lista os maiores lançamentos.
+ */
+export function nextCardBillReceipt(
+  _input: FutureInput,
+  result: FutureResult,
+  months: number,
+  hidden = false,
+): NextCardBillReceipt | null {
+  const rows = result.rows.slice(0, months);
+  const monthIndex = rows.findIndex((r) => r.card > 0n);
+  if (monthIndex < 0) return null;
+  const row = rows[monthIndex];
+  const parts = row.cardParts.flatMap((c) => c.parts);
+
+  let fatura = 0n;
+  let estimado = 0n;
+  let parcela = 0n;
+  let recorrente = 0n;
+  let paid = 0n;
+  for (const p of parts) {
+    if (p.cents < 0n) {
+      paid += -p.cents;
+      continue;
+    }
+    if (p.kind === "fatura") fatura += p.cents;
+    else if (p.kind === "estimado") estimado += p.cents;
+    else if (p.kind === "parcela") parcela += p.cents;
+    else if (p.kind === "recorrente") recorrente += p.cents;
+  }
+
+  const summaryItems: ReceiptItem[] = [];
+  if (fatura > 0n) {
+    summaryItems.push({
+      key: "bucket:fatura",
+      op: "+",
+      label: "Na fatura fechada/banco",
+      value: formatCents(fatura, hidden),
+      badge: { label: "Confirmado", tone: "ok" },
+    });
+  }
+  if (estimado > 0n) {
+    summaryItems.push({
+      key: "bucket:estimado",
+      op: "+",
+      label: "Compras já lançadas na fatura",
+      value: formatCents(estimado, hidden),
+      badge: { label: "Em aberto", tone: "warn" },
+    });
+  }
+  if (parcela > 0n) {
+    summaryItems.push({
+      key: "bucket:parcela",
+      op: "+",
+      label: "Parcelas em andamento",
+      value: formatCents(parcela, hidden),
+      badge: { label: "Previsto", tone: "neutral" },
+    });
+  }
+  if (recorrente > 0n) {
+    summaryItems.push({
+      key: "bucket:recorrente",
+      op: "+",
+      label: "Assinaturas e recorrentes",
+      value: formatCents(recorrente, hidden),
+      badge: { label: "Previsto", tone: "neutral" },
+    });
+  }
+  if (paid > 0n) {
+    summaryItems.push({
+      key: "bucket:paid",
+      op: "−",
+      label: "Já pago nesta fatura",
+      value: formatCents(paid, hidden),
+      badge: { label: "Confirmado", tone: "ok" },
+      valueTone: "ok",
+    });
+  }
+  summaryItems.push({
+    key: "bucket:total",
+    kind: "total",
+    op: "=",
+    label: `Total da fatura de ${monthShort(row.month)}`,
+    value: formatCents(row.card, hidden),
+  });
+
+  const detailItems: ReceiptItem[] = row.cardParts
+    .flatMap((c) =>
+      c.parts.map((p, idx) => ({ card: c.card, p, idx, abs: p.cents < 0n ? -p.cents : p.cents })),
+    )
+    .sort((a, b) => (b.abs > a.abs ? 1 : b.abs < a.abs ? -1 : a.idx - b.idx))
+    .slice(0, 8)
+    .map(({ card, p, idx }) => {
+      const sub =
+        p.kind === "parcela" && p.k !== undefined && p.n !== undefined
+          ? `parcela ${p.k}/${p.n}${p.lastMonth ? ` · última em ${monthShort(p.lastMonth)}` : ""}`
+          : p.kind === "estimado"
+            ? "compras já lançadas nesta fatura"
+            : p.kind === "recorrente"
+              ? "assinatura/recorrente"
+              : undefined;
+      const badge =
+        p.kind === "fatura" || p.cents < 0n
+          ? { label: "Confirmado", tone: "ok" as const }
+          : p.kind === "estimado"
+            ? { label: "Em aberto", tone: "warn" as const }
+            : { label: "Previsto", tone: "neutral" as const };
+      return {
+        key: `detail:${card}:${p.key}:${idx}`,
+        label: p.label,
+        value: formatSignedReais(toReais(p.cents), hidden),
+        sub,
+        badge,
+        valueTone: p.cents < 0n ? ("ok" as const) : ("ink" as const),
+      };
+    });
+
+  return {
+    title: `Próxima fatura (${monthShort(row.month)})`,
+    subtitle: "De onde sai o valor projetado por origem do lançamento.",
+    monthIndex,
+    summaryItems,
+    detailItems,
+  };
+}
+
+export type GoalsProgressReceipt = {
+  title: string;
+  subtitle: string;
+  items: ReceiptItem[];
+  firstUnplannedGoalId?: string;
+};
+
+/**
+ * Comprovante das metas no horizonte escolhido: quanto já foi guardado,
+ * aporte vigente e quando cada meta completa.
+ */
+export function goalsProgressReceipt(
+  input: FutureInput,
+  result: FutureResult,
+  months: number,
+  hidden = false,
+): GoalsProgressReceipt {
+  const rows = result.rows.slice(0, months);
+  const active = input.goals
+    .filter((g) => g.status === "active" && g.target > 0n)
+    .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+
+  let firstUnplannedGoalId: string | undefined;
+  const items: ReceiptItem[] = active.map((g) => {
+    const reached = g.saved >= g.target;
+    const at = result.reach[g.id] ?? null;
+    const inHorizon = at !== null && rows.some((r) => r.month === at);
+    const planned = plannedAt(g.plans, input.startMonth);
+
+    let sub: string;
+    let badge: ReceiptItem["badge"];
+    if (reached) {
+      sub = "Objetivo atingido";
+      badge = { label: "Concluída", tone: "ok" };
+    } else if (inHorizon && at) {
+      sub =
+        planned > 0n
+          ? `Completa em ${monthShort(at)} (${formatCents(planned, hidden)}/mês)`
+          : `Completa em ${monthShort(at)}`;
+      badge = { label: "No horizonte", tone: "accent" };
+    } else if (planned > 0n) {
+      sub = `Com ${formatCents(planned, hidden)}/mês, passa de ${months} meses`;
+      badge = { label: "Fora do prazo", tone: "neutral" };
+    } else {
+      if (!firstUnplannedGoalId) firstUnplannedGoalId = g.id;
+      sub = `Sem aporte planejado · faltam ${formatCents(g.target - g.saved, hidden)}`;
+      badge = { label: "Sem plano", tone: "warn" };
+    }
+
+    return {
+      key: `goal:${g.id}`,
+      label: g.name,
+      value: `${formatCents(g.saved, hidden)} / ${formatCents(g.target, hidden)}`,
+      sub,
+      badge,
+      valueTone: reached ? "ok" : "ink",
+    };
+  });
+
+  return {
+    title: "Metas no horizonte",
+    subtitle: `Situação de cada objetivo nos próximos ${months} meses.`,
+    items,
+    firstUnplannedGoalId,
+  };
 }

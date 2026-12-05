@@ -12,7 +12,6 @@ import { AttentionStrip } from "./attention-strip.tsx";
 import { PlanSection } from "./plan-section.tsx";
 import { type PlanGroupId } from "./plan-model.ts";
 import { Button } from "../ds/button.tsx";
-import { Panel } from "../ds/panel";
 import { ItemDialog } from "./item-dialog";
 import { FixedItemActions } from "../fixed/fixed-item-actions";
 import { isSeriesBill } from "../fixed/fixed-status.ts";
@@ -32,9 +31,7 @@ import { usePeriodData } from "../hooks/use-period-data.ts";
 import type { MonthItem } from "../hooks/use-month-data.ts";
 import { api } from "../lib/api.ts";
 import { currentMonth, monthTitle, moveMonth, today } from "../lib/dates.ts";
-import { money } from "../lib/money.ts";
 import { paymentReminders } from "../../src/domain/reminders.ts";
-import { brDate } from "../../src/domain/format.ts";
 
 type Modal = "item" | "fixed" | "movement" | "check" | "entry" | "period" | null;
 
@@ -190,25 +187,9 @@ export function MonthPage() {
         </div>
       </div>
 
-      {/* ZONA 1: Branded Hero + alertas + recebimentos */}
+      {/* ZONA 1: Branded Hero + alertas */}
       <div className="mb-6 flex flex-col gap-3">
         <HeroBlock model={monthModel} currency={currency} />
-
-        {data.routine.receipts.map((r, index) => (
-          <Panel key={index} title={r.label + " · para o próximo mês"} className="mb-0">
-            <p className="ds-caption">
-              {r.received_date
-                ? "Crédito identificado em " +
-                  brDate(r.received_date) +
-                  " · " +
-                  money(r.amount_cents, "BRL", hidden)
-                : "Recebimento previsto em " + brDate(r.expected_date)}
-              . Destinado ao planejamento de {r.budget_month.slice(5, 7)}/
-              {r.budget_month.slice(0, 4)}.
-            </p>
-            <p className="ds-caption">{r.note}</p>
-          </Panel>
-        ))}
 
         {!items.length && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-5 py-4">
@@ -263,6 +244,11 @@ export function MonthPage() {
             today={current}
             busy={action.busy}
             reader={reader}
+            incomeReceipts={data.routine.income_receipts}
+            action={action}
+            onOpenRules={() => goSpace({ painel: "banks" })}
+            onOpenMonth={setMonth}
+            onReload={period.reload}
             onCheck={(item) => open("check", item)}
             onOpenItem={openItem}
             onAddGroup={openAddGroup}

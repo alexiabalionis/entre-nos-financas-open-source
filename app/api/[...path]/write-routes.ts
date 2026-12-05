@@ -28,6 +28,7 @@ import {
   analyzeBanks,
   configureIncome,
 } from "../../../src/server/bank-analysis.ts";
+import { confirmIncomeMatch } from "../../../src/server/income-sync.ts";
 import {
   renewBank,
   saveBankCredentials,
@@ -102,6 +103,8 @@ export const writeRoutes: Record<string, Handler> = {
   "POST banks/analyze": async (db, user) => json(await analyzeBanks(db, user)),
   "POST income/rule": async (db, user, request) =>
     json(await configureIncome(db, user, await bodyJson(request))),
+  "POST income/match": async (db, user, request) =>
+    json(await confirmIncomeMatch(db, user, await bodyJson(request))),
   "POST banks/credentials": async (db, user, request) =>
     json(await saveBankCredentials(db, user, await bodyJson(request))),
   "POST banks/connect": async (db, user, request) =>

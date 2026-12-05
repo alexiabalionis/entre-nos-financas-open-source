@@ -5,8 +5,16 @@ import { monthLabel } from "../month/format.ts";
 import { history, movementRow, type Goal } from "./model.ts";
 import { signedMoney, type Money } from "./money.ts";
 
-export function GoalHistory({ goal, money }: { goal: Goal; money: Money }) {
-  if (!goal.movements.length) return null;
+export function GoalHistory({
+  goal,
+  money,
+  minMovements = 1,
+}: {
+  goal: Goal;
+  money: Money;
+  minMovements?: number;
+}) {
+  if (goal.movements.length < minMovements) return null;
   return (
     <Disclosure summary="Ver todo o histórico">
       <div className="flex flex-col gap-3">

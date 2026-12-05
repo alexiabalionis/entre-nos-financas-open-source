@@ -1,6 +1,6 @@
 # Diagnóstico do núcleo financeiro
 
-Base `1514c475` do fork da Alexia, em 5 de dezembro de 2026. A leitura usa os quatro contratos da [SPEC de valores](SPEC-VALORES.md), a [SPEC de recorrências](SPEC-RECORRENCIAS.md) e cenários em centavos inteiros. As reproduções executaram código versionado com dados sintéticos. A análise de segurança foi limitada ao código e aos testes locais.
+Base `1514c475` do fork do projeto, em 5 de dezembro de 2026. A leitura usa os quatro contratos da [SPEC de valores](SPEC-VALORES.md), a [SPEC de recorrências](SPEC-RECORRENCIAS.md) e cenários em centavos inteiros. As reproduções executaram código versionado com dados sintéticos. A análise de segurança foi limitada ao código e aos testes locais.
 
 ## Achados por prioridade
 

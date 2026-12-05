@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useEffect } from "react";
 import { AccordionGroup } from "../ds/accordion-group.tsx";
 import { Button } from "../ds/button.tsx";
@@ -14,6 +15,7 @@ import { moneyOf } from "../copilot/money.ts";
 import { useGoalForm } from "../copilot/use-goal-form.ts";
 import { useReserves } from "../hooks/use-reserves.ts";
 import { today } from "../lib/dates.ts";
+import { pendingReconciliationSummary } from "./provenance.ts";
 
 /**
  * Seção "Reservas e metas" integrada ao Copiloto Futuro:
@@ -26,6 +28,8 @@ export function ReservesSection({
   onMutated,
   showTotalPanel = true,
   collapseMargin = false,
+  onPlanGoal,
+  essentialsMonthly,
 }: {
   hidden: boolean;
   reader: boolean;
@@ -33,6 +37,8 @@ export function ReservesSection({
   onMutated: () => void;
   showTotalPanel?: boolean;
   collapseMargin?: boolean;
+  onPlanGoal?: (goalId: string, targetCents?: bigint) => void;
+  essentialsMonthly?: bigint;
 }) {
   const currentDay = today();
   const money = moneyOf(hidden);
@@ -41,6 +47,7 @@ export function ReservesSection({
     onMutated,
   );
   const form = useGoalForm({ money, write });
+  const pending = pendingReconciliationSummary(goals ?? []);
 
   useEffect(() => {
     if (syncKey > 0) void reload();
@@ -62,6 +69,7 @@ export function ReservesSection({
               money={money}
               reader={reader}
               write={write}
+              hideHeader
             />
           </FlatPanelsProvider>
         </AccordionGroup>
@@ -142,6 +150,37 @@ export function ReservesSection({
             </div>
           ) : null}
 
+          {pending.count > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <span className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-ink">
+                  <Icon name="info" size={13} />
+                </span>
+                <div className="min-w-0">
+                  <p className="m-0 text-sm font-medium text-ink">
+                    {pending.count}{" "}
+                    {pending.count === 1
+                      ? "lançamento de reserva aguardando o extrato"
+                      : "lançamentos de reserva aguardando o extrato"}
+                  </p>
+                  <p className="m-0 mt-0.5 text-xs text-muted">
+                    {pending.depositsCents > 0n && pending.withdrawalsCents > 0n
+                      ? `${money(pending.depositsCents)} guardados e ${money(pending.withdrawalsCents)} em retiradas ainda não foram confirmados no extrato.`
+                      : pending.depositsCents > 0n
+                        ? `${money(pending.depositsCents)} informados por você ainda não foram vinculados a uma linha do extrato.`
+                        : `${money(pending.withdrawalsCents)} em retiradas informadas aguardam vínculo no extrato.`}
+                  </p>
+                </div>
+              </div>
+              <Link
+                href="/extrato"
+                className="inline-flex min-h-[34px] items-center rounded-full border border-border bg-surface-2/60 px-3 text-xs font-medium text-ink no-underline transition-colors hover:border-border-strong hover:bg-surface-2"
+              >
+                Conferir no Extrato
+              </Link>
+            </div>
+          ) : null}
+
           {goals.length === 0 ? (
             <div className="flex flex-col items-start gap-3 rounded-2xl border border-dashed border-border-strong bg-surface p-6">
               <div className="flex items-center gap-2.5 text-ink">
@@ -180,6 +219,11 @@ export function ReservesSection({
                   copilot={copilot}
                   write={write}
                   onEdit={form.openEdit}
+                  onPlanGoal={onPlanGoal}
+                  essentialsMonthly={essentialsMonthly}
+                  isPrimaryReserve={
+                    copilot.goal ? copilot.goal.id === g.id : i === 0
+                  }
                 />
               ))}
             </div>

@@ -11,10 +11,10 @@ import {
   type Decision,
   type Scenario,
 } from "../../src/domain/future-months.ts";
-import { AmountStepper, Button, DiffList, DisclosureButton, Icon, IconButton, Segmented, type IconName } from "../ds/index.ts";
+import { AmountStepper, Button, DiffList, DisclosureButton, Icon, IconButton, ReceiptList, Segmented, type IconName, type ReceiptItem } from "../ds/index.ts";
 import { Collapse } from "../ds/collapse.tsx";
 import { cx } from "../ds/shared.ts";
-import { formatCents, fromReais, maskMoney, toApiAmount, toReais } from "../lib/cents.ts";
+import { formatCents, formatSignedReais, fromReais, maskMoney, toApiAmount, toReais } from "../lib/cents.ts";
 import { api } from "../lib/api.ts";
 import { useTweenNumber } from "../ds/use-motion.ts";
 import { ContributionControl } from "./contribution-control.tsx";
@@ -67,14 +67,43 @@ const TITLES: Record<Kind, string> = {
  * dia a dia são simulação. Fechar uma pergunta limpa o que não pode virar
  * plano; um aporte em teste fica guardado e aparece como "Teste em aberto".
  */
-export function Simulator({ onCommitted }: { onCommitted?: () => void } = {}) {
+export type SimulatorIntent =
+  | { kind: "purchase" }
+  | { kind: "suggestions" }
+  | { kind: "goal"; goalId?: string; targetCents?: bigint };
+
+const isPlanSuggestion = (d: Decision) =>
+  d.id === "cover" || d.id.startsWith("compete-") || d.id === "card-end" || Boolean(d.edit);
+
+function HabitsAlertsLink() {
+  return (
+    <p className="fut-sim-hint">
+      <Link href="/panorama?ver=insights">Ver alertas de gastos por categoria em Hábitos →</Link>
+    </p>
+  );
+}
+
+/** Valores trazidos para a pergunta de objetivo (de uma sugestão ou de outra aba). `n` renova o formulário. */
+type GoalPrefill = { goalId?: string; targetCents?: bigint; n: number };
+
+export function Simulator({
+  onCommitted,
+  initialIntent,
+  onIntentConsumed,
+}: {
+  onCommitted?: () => void;
+  initialIntent?: SimulatorIntent | null;
+  onIntentConsumed?: () => void;
+} = {}) {
   const f = useFutureContext();
   const goals = (f.draftInput?.goals ?? []).filter((g) => g.status === "active");
   // Todas as sugestões do motor (avisos também), menos as escondidas com "agora não".
   const dismissed = useDismissed(!f.reader);
   // A sobra dos meses fechados vem junto com o plano (a mesma do Panorama).
   const history = f.input?.signals?.history ?? null;
-  const all = f.base?.decisions ?? [];
+  // Só decisões do plano (reserva, aporte, meta, fim de parcela). Avisos de
+  // categoria e de caixa ficam em Hábitos.
+  const all = (f.base?.decisions ?? []).filter(isPlanSuggestion);
   const suggestions = all.filter((d) => !dismissed.hidden(d));
   const hiddenCount = all.length - suggestions.length;
   const hasCards = (f.input?.cards.length ?? 0) > 0;
@@ -92,14 +121,40 @@ export function Simulator({ onCommitted }: { onCommitted?: () => void } = {}) {
     return () => mq.removeEventListener("change", sync);
   }, []);
 
+  const [goalPrefill, setGoalPrefill] = useState<GoalPrefill | null>(null);
+
   const ask = (kind: Kind) => {
     // Uma pergunta por vez: trocar de pergunta começa do plano salvo. Um rascunho
     // trazido da aba Futuro (ainda sem pergunta aqui) é mantido.
     if (f.dirty && last !== null && kind !== last) f.discard();
     setSaved(false);
     setLast(kind);
+    setGoalPrefill(null);
     setOpen(kind);
   };
+  /** De uma sugestão para a pergunta de objetivo, já com o valor preenchido. */
+  const jumpToGoal = (goalId: string, targetCents?: bigint) => {
+    if (f.dirty) f.discard();
+    setSaved(false);
+    setLast("goal");
+    setGoalPrefill({ goalId, targetCents, n: (goalPrefill?.n ?? 0) + 1 });
+    setOpen("goal");
+  };
+
+  // Intenção vinda de fora (ex.: "Atenção agora", Reservas): abre a pergunta e avisa que foi usada.
+  const askRef = useRef(ask);
+  askRef.current = ask;
+  const consumedRef = useRef(onIntentConsumed);
+  consumedRef.current = onIntentConsumed;
+  useEffect(() => {
+    if (!initialIntent) return;
+    askRef.current(initialIntent.kind);
+    if (initialIntent.kind === "goal") {
+      const { goalId, targetCents } = initialIntent;
+      setGoalPrefill((p) => ({ goalId, targetCents, n: (p?.n ?? 0) + 1 }));
+    }
+    consumedRef.current?.();
+  }, [initialIntent]);
   const close = () => {
     if (f.dirty && !f.canSave) f.discard();
     setOpen(null);
@@ -218,6 +273,8 @@ export function Simulator({ onCommitted }: { onCommitted?: () => void } = {}) {
               onRestore={dismissed.restore}
               onSaved={handleSaved}
               onDone={close}
+              goalPrefill={goalPrefill}
+              onJumpToGoal={jumpToGoal}
             />
           </section>
         ) : (
@@ -242,6 +299,8 @@ export function Simulator({ onCommitted }: { onCommitted?: () => void } = {}) {
             onRestore={dismissed.restore}
             onSaved={handleSaved}
             onDone={close}
+            goalPrefill={goalPrefill}
+            onJumpToGoal={jumpToGoal}
           />
         ) : null}
       </QuestionDialog>
@@ -306,6 +365,8 @@ function QuestionBody({
   onRestore,
   onSaved,
   onDone,
+  goalPrefill,
+  onJumpToGoal,
 }: {
   kind: Kind;
   suggestions: Decision[];
@@ -314,9 +375,31 @@ function QuestionBody({
   onRestore: () => void;
   onSaved: () => void;
   onDone: () => void;
+  goalPrefill: GoalPrefill | null;
+  onJumpToGoal: (goalId: string, targetCents?: bigint) => void;
 }) {
-  if (kind === "goal") return <GoalQuestion onSaved={onSaved} onDone={onDone} />;
-  return <OtherQuestion kind={kind} suggestions={suggestions} hiddenCount={hiddenCount} onDismiss={onDismiss} onRestore={onRestore} onSaved={onSaved} onDone={onDone} />;
+  if (kind === "goal")
+    return (
+      <GoalQuestion
+        key={goalPrefill ? `prefill-${goalPrefill.n}` : "plain"}
+        initialGoalId={goalPrefill?.goalId}
+        initialTargetCents={goalPrefill?.targetCents}
+        onSaved={onSaved}
+        onDone={onDone}
+      />
+    );
+  return (
+    <OtherQuestion
+      kind={kind}
+      suggestions={suggestions}
+      hiddenCount={hiddenCount}
+      onDismiss={onDismiss}
+      onRestore={onRestore}
+      onSaved={onSaved}
+      onDone={onDone}
+      onJumpToGoal={onJumpToGoal}
+    />
+  );
 }
 
 function OtherQuestion({
@@ -327,6 +410,7 @@ function OtherQuestion({
   onRestore,
   onSaved,
   onDone,
+  onJumpToGoal,
 }: {
   kind: Kind;
   suggestions: Decision[];
@@ -335,6 +419,7 @@ function OtherQuestion({
   onRestore: () => void;
   onSaved: () => void;
   onDone: () => void;
+  onJumpToGoal?: (goalId: string, targetCents?: bigint) => void;
 }) {
   const f = useFutureContext();
   const goals = (f.draftInput?.goals ?? []).filter((g) => g.status === "active");
@@ -374,6 +459,9 @@ function OtherQuestion({
         (kind === "suggestions" && f.dirty && active?.edit?.kind === "freed" ? active.edit.cents : 0n);
   const nextMonth = f.input ? addMonths(f.input.startMonth, 1) : "";
   const planned = plannedTotal(saved, nextMonth);
+  // Quanto falta por mês para caber no que costuma sobrar (0 quando já cabe ou sem histórico).
+  const roomNow = history ? roomFor(history, planned) : null;
+  const gapCents: bigint = roomNow !== null && commit > roomNow ? commit - (roomNow > 0n ? roomNow : 0n) : 0n;
   // Três tipos de simulação, cada um com a sua resposta:
   // - liberar: a fatura cai e o dinheiro ganha destino (nunca "não cabe");
   // - gastar: uma compra, contra o que costuma sobrar;
@@ -450,6 +538,7 @@ function OtherQuestion({
     altNote = negativeNote(history, planned, commit, alternatives.length);
   }
   const simulationOnly = kind === "purchase" || kind === "everyday" || (kind === "suggestions" && !f.canSave);
+  const hasTestable = suggestions.some((d) => Boolean(d.edit || d.action));
 
   return (
     <div className="fut-sim-sheet-body">
@@ -457,12 +546,15 @@ function OtherQuestion({
         verdict={verdict}
         empty={
           kind === "suggestions"
-            ? "Escolham uma sugestão e toquem em Ajustar e testar: a resposta aparece aqui."
+            ? hasTestable
+              ? "Escolham uma sugestão e toquem em Ajustar e testar: a resposta aparece aqui."
+              : "Estes são pontos de atenção do mês atual — revisem uma categoria no Mês ou ajustem uma meta de reserva."
             : "Mudem o valor e a resposta aparece aqui."
         }
         note={simulationOnly ? "Só simulação: compras e dia a dia não viram plano." : undefined}
       >
-        <Alternatives options={alternatives} note={altNote} verdict={verdict} />
+        <HistoryProof history={history} planned={planned} commit={commit} />
+        <Alternatives options={alternatives} note={altNote} verdict={verdict} gapCents={gapCents} />
       </VerdictBlock>
 
       {kind === "purchase" ? <PurchaseQuestion /> : null}
@@ -491,7 +583,7 @@ function OtherQuestion({
         </div>
       ) : null}
       {kind === "suggestions" ? (
-        <SuggestionList suggestions={suggestions} hiddenCount={hiddenCount} onDismiss={onDismiss} onRestore={onRestore} active={active} onActive={setActive} />
+        <SuggestionList suggestions={suggestions} hiddenCount={hiddenCount} onDismiss={onDismiss} onRestore={onRestore} active={active} onActive={setActive} onJumpToGoal={onJumpToGoal} />
       ) : null}
 
       {f.dirty ? <Numbers purchase={kind === "purchase"} /> : null}
@@ -598,6 +690,81 @@ function VerdictBlock({
   );
 }
 
+/**
+ * "Ver os meses usados na média": abre a lista exata de meses fechados que
+ * alimentam o veredito do histórico, com a média e o espaço livre já descontados
+ * os aportes do plano.
+ */
+function HistoryProof({
+  history,
+  planned,
+  commit,
+}: {
+  history: History | null;
+  planned: bigint;
+  commit: bigint;
+}) {
+  const f = useFutureContext();
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  if (!history || history.kept.length === 0 || commit <= 0n) return null;
+
+  const items: ReceiptItem[] = [...history.kept].reverse().map((m) => ({
+    key: m.month,
+    label: monthShort(m.month),
+    value: formatSignedReais(toReais(m.cents), f.hidden),
+    badge: { label: "Fechado", tone: "ok" },
+    valueTone: m.cents < 0n ? "danger" : "ok",
+  }));
+  items.push({
+    key: "avg",
+    kind: planned > 0n ? "subtotal" : "total",
+    op: "=",
+    label: `Média dos ${history.kept.length} ${history.kept.length === 1 ? "mês fechado" : "meses fechados"}`,
+    value: formatCents(history.avg, f.hidden),
+    valueTone: history.avg < 0n ? "danger" : "ink",
+  });
+  if (planned > 0n) {
+    const room = roomFor(history, planned);
+    items.push(
+      {
+        key: "planned",
+        op: "−",
+        label: "Aportes já no plano",
+        value: formatCents(planned, f.hidden),
+        badge: { label: "Previsto", tone: "neutral" },
+      },
+      {
+        key: "room",
+        kind: "total",
+        op: "=",
+        label: "Espaço livre por mês",
+        value: formatCents(room, f.hidden),
+        valueTone: room <= 0n ? "danger" : "ink",
+      },
+    );
+  }
+
+  return (
+    <div className="mt-2">
+      <DisclosureButton
+        className="fut-sim-link w-auto! min-h-9! justify-start! gap-1.5! border-0! px-0! py-1! shadow-none! hover:bg-transparent!"
+        expanded={open}
+        controls={id}
+        onToggle={() => setOpen((o) => !o)}
+        iconSize={14}
+      >
+        <span>{open ? "Esconder meses da média" : "Ver os meses usados na média"}</span>
+      </DisclosureButton>
+      <Collapse id={id} open={open}>
+        <div className="mt-2 rounded-xl border border-border bg-surface px-3.5 py-2.5">
+          <ReceiptList items={items} />
+        </div>
+      </Collapse>
+    </div>
+  );
+}
+
 export type Alternative = { key: string; label: string; detail: string; pick: () => void };
 
 /**
@@ -609,10 +776,12 @@ function Alternatives({
   options,
   note,
   verdict,
+  gapCents,
 }: {
   options: Alternative[];
   note?: string | null;
   verdict?: Verdict | null;
+  gapCents?: bigint;
 }) {
   const router = useRouter();
   const f = useFutureContext();
@@ -621,13 +790,42 @@ function Alternatives({
   // A Judite recebe a resposta como pergunta pronta; a pessoa revisa e envia.
   const talk = () => {
     if (!verdict) return;
-    handToJudite(`Simulei no Copiloto: ${verdict.word} ${verdict.line} Como sobrar mais para isso caber? Onde dá para cortar?`);
+    handToJudite(`Simulei em Planos: ${verdict.word} ${verdict.line} Como sobrar mais para isso caber? Onde dá para cortar?`);
     router.push("/judite");
   };
+  // Sem nenhuma alternativa (sobra histórica de R$ 0): diz quanto liberar e onde olhar primeiro.
+  const showGap = Boolean(tight) && options.length === 0 && gapCents !== undefined && gapCents > 0n;
+  const overs = showGap
+    ? (f.input?.signals?.categories ?? [])
+        .filter((c) => c.budget !== null && c.cents > c.budget)
+        .map((c) => ({ name: c.name, over: c.cents - (c.budget ?? 0n) }))
+        .sort((a, b) => (b.over > a.over ? 1 : b.over < a.over ? -1 : 0))
+        .slice(0, 2)
+    : [];
   return (
     <div className="fut-sim-alts">
       <p className="fut-sim-alts-title">E se…</p>
       {note ? <p className="fut-sim-alts-note">{note}</p> : null}
+      {showGap && gapCents !== undefined ? (
+        <p className="fut-sim-alts-note">
+          Para isso caber sem apertar, vocês precisam liberar cerca de{" "}
+          <strong className="font-numeric tabular-nums">{formatCents(gapCents, f.hidden)}</strong>/mês.
+        </p>
+      ) : null}
+      {overs.length > 0 && f.input ? (
+        <div className="flex flex-wrap items-center gap-1.5 text-[0.8125rem] text-muted">
+          <span>Maiores excessos deste mês:</span>
+          {overs.map((o) => (
+            <Link
+              key={o.name}
+              href={`/?month=${f.input!.startMonth}`}
+              className="inline-flex min-h-8 items-center rounded-full bg-accent-soft px-3 font-medium text-accent-ink no-underline transition-colors hover:brightness-95"
+            >
+              {o.name} (+<span className="font-numeric tabular-nums">{formatCents(o.over, f.hidden)}</span>)
+            </Link>
+          ))}
+        </div>
+      ) : null}
       {tight && !f.reader ? (
         <Button variant="quiet" size="sm" className="w-auto! self-start" onClick={talk}>
           Conversar com a Judite sobre como sobrar mais
@@ -860,6 +1058,7 @@ function SuggestionList({
   onRestore,
   active,
   onActive,
+  onJumpToGoal,
 }: {
   suggestions: Decision[];
   hiddenCount: number;
@@ -867,8 +1066,11 @@ function SuggestionList({
   onRestore: () => void;
   active: Decision | null;
   onActive: (d: Decision) => void;
+  onJumpToGoal?: (goalId: string, targetCents?: bigint) => void;
 }) {
   const f = useFutureContext();
+  const warningsId = useId();
+  const [showAllWarnings, setShowAllWarnings] = useState(false);
   const goals = (f.input?.goals ?? []).filter((g) => g.status === "active");
   const notes = useMonthNotes(f.input?.startMonth ?? "");
   const test = (d: Decision) => {
@@ -889,6 +1091,93 @@ function SuggestionList({
     } else return;
     onActive(d);
   };
+  const coverBump = (d: Decision): { goalId: string; cents: bigint } | null => {
+    const g = goals[0];
+    const essentials = f.input?.essentialsMonthly ?? 0n;
+    if (!onJumpToGoal || d.id !== "cover" || d.edit || d.action || !g) return null;
+    return essentials > 0n && g.target < essentials ? { goalId: g.id, cents: essentials } : null;
+  };
+  const isAction = (d: Decision) => Boolean(d.edit || d.action || coverBump(d));
+  const actions = suggestions.filter(isAction);
+  // Avisos: o aperto do mês primeiro, depois o maior excesso.
+  const urgent = (d: Decision) => (d.id === "tight" || d.id === "over" ? 0 : 1);
+  const warnings = suggestions
+    .filter((d) => !isAction(d))
+    .sort((a, b) => {
+      if (urgent(a) !== urgent(b)) return urgent(a) - urgent(b);
+      const ma = a.metric ?? 0n;
+      const mb = b.metric ?? 0n;
+      return mb > ma ? 1 : mb < ma ? -1 : 0;
+    });
+  const WARNINGS_SHOWN = 3;
+  const shownWarnings = showAllWarnings ? warnings : warnings.slice(0, WARNINGS_SHOWN);
+  const restWarnings = warnings.length - shownWarnings.length;
+  const grouped = actions.length > 0 && warnings.length > 0;
+  const heading = "mb-1.5 mt-1 text-[0.75rem] font-semibold uppercase tracking-wide text-muted";
+
+  const renderItem = (d: Decision) => {
+    const on = active?.id === d.id && f.dirty;
+    const bump = coverBump(d);
+    return (
+      <li key={d.id} className="fut-sim-sug" data-on={on || undefined}>
+        <div className="fut-sim-sug-text">
+          <p className="fut-sim-sug-title">{maskMoney(d.title, f.hidden)}</p>
+          <p className="fut-sim-sug-what">{maskMoney(d.calc, f.hidden)}</p>
+          <p className="fut-sim-sug-what">{maskMoney(d.impact, f.hidden)}</p>
+          {on && d.edit ? <SuggestionEdit decision={d} /> : null}
+          {/* Avisos de categoria: dá para anotar o porquê deste mês. */}
+          {categoryOf(d) ? (
+            <MonthNote
+              key={`${d.id}-${notes.notes.get(categoryOf(d)!) ?? ""}`}
+              name={categoryOf(d)!}
+              note={notes.notes.get(categoryOf(d)!)}
+              canWrite={!f.reader}
+              onSave={notes.save}
+            />
+          ) : null}
+          <div className="fut-sim-sug-actions">
+            {on ? (
+              <span className="fut-sim-sug-on">
+                <Icon name="check" size={16} /> Testando
+              </span>
+            ) : d.edit ? (
+              <Button variant="quiet" size="sm" onClick={() => test(d)}>
+                Ajustar e testar
+              </Button>
+            ) : d.action ? (
+              <Button variant="quiet" size="sm" onClick={() => test(d)}>
+                Testar
+              </Button>
+            ) : bump && onJumpToGoal ? (
+              <Button variant="quiet" size="sm" onClick={() => onJumpToGoal(bump.goalId, bump.cents)}>
+                Simular meta de 1 mês
+              </Button>
+            ) : d.link ? (
+              <Link
+                className="inline-flex min-h-8.5 items-center rounded-xl bg-accent-soft px-3 text-[0.8125rem] font-medium text-accent-ink no-underline transition-colors hover:brightness-95"
+                href={d.link.href}
+              >
+                {d.link.label}
+              </Link>
+            ) : null}
+            {!f.reader ? (
+              <Button
+                variant="text"
+                size="sm"
+                onClick={() => {
+                  if (on) f.discard();
+                  onDismiss(d);
+                }}
+              >
+                Agora não
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      </li>
+    );
+  };
+
   if (suggestions.length === 0)
     return (
       <div className="fut-sim-sugs-empty">
@@ -898,69 +1187,37 @@ function SuggestionList({
             Mostrar as {hiddenCount} escondidas
           </Button>
         ) : null}
+        <HabitsAlertsLink />
       </div>
     );
   return (
     <>
-      <ul className="fut-sim-sugs">
-        {suggestions.map((d) => {
-          const on = active?.id === d.id && f.dirty;
-          return (
-            <li key={d.id} className="fut-sim-sug" data-on={on || undefined}>
-              <div className="fut-sim-sug-text">
-                <p className="fut-sim-sug-title">{maskMoney(d.title, f.hidden)}</p>
-                <p className="fut-sim-sug-what">{maskMoney(d.calc, f.hidden)}</p>
-                <p className="fut-sim-sug-what">{maskMoney(d.impact, f.hidden)}</p>
-                {on && d.edit ? <SuggestionEdit decision={d} /> : null}
-                {/* Avisos de categoria: dá para anotar o porquê deste mês. */}
-                {categoryOf(d) ? (
-                  <MonthNote
-                    key={`${d.id}-${notes.notes.get(categoryOf(d)!) ?? ""}`}
-                    name={categoryOf(d)!}
-                    note={notes.notes.get(categoryOf(d)!)}
-                    canWrite={!f.reader}
-                    onSave={notes.save}
-                  />
-                ) : null}
-                <div className="fut-sim-sug-actions">
-                  {on ? (
-                    <span className="fut-sim-sug-on">
-                      <Icon name="check" size={16} /> Testando
-                    </span>
-                  ) : d.edit ? (
-                    <Button variant="quiet" size="sm" onClick={() => test(d)}>
-                      Ajustar e testar
-                    </Button>
-                  ) : d.action ? (
-                    <Button variant="quiet" size="sm" onClick={() => test(d)}>
-                      Testar
-                    </Button>
-                  ) : d.link ? (
-                    <Link
-                      className="inline-flex min-h-8.5 items-center rounded-xl bg-accent-soft px-3 text-[0.8125rem] font-medium text-accent-ink no-underline transition-colors hover:brightness-95"
-                      href={d.link.href}
-                    >
-                      {d.link.label}
-                    </Link>
-                  ) : null}
-                  {!f.reader ? (
-                    <Button
-                      variant="text"
-                      size="sm"
-                      onClick={() => {
-                        if (on) f.discard();
-                        onDismiss(d);
-                      }}
-                    >
-                      Agora não
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
+      {actions.length > 0 ? (
+        <div>
+          {grouped ? <h4 className={heading}>Ações no plano</h4> : null}
+          <ul className="fut-sim-sugs">{actions.map(renderItem)}</ul>
+        </div>
+      ) : null}
+      {warnings.length > 0 ? (
+        <div>
+          {grouped ? <h4 className={heading}>Avisos do mês</h4> : null}
+          <ul id={warningsId} className="fut-sim-sugs">
+            {shownWarnings.map(renderItem)}
+          </ul>
+          {warnings.length > WARNINGS_SHOWN ? (
+            <Button
+              variant="quiet"
+              size="sm"
+              className="mt-2 w-auto! self-start"
+              aria-expanded={showAllWarnings}
+              aria-controls={warningsId}
+              onClick={() => setShowAllWarnings(!showAllWarnings)}
+            >
+              {showAllWarnings ? "Mostrar menos avisos" : `Ver mais ${restWarnings} avisos do mês`}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {hiddenCount > 0 && !f.reader ? (
         <p className="fut-sim-hint">
           {hiddenCount === 1 ? "1 sugestão escondida." : `${hiddenCount} sugestões escondidas.`}{" "}
@@ -969,6 +1226,7 @@ function SuggestionList({
           </Button>
         </p>
       ) : null}
+      <HabitsAlertsLink />
     </>
   );
 }
@@ -1106,17 +1364,31 @@ function addMonths(m: string, n: number): string {
  * grava a meta, o prazo (por mês, o último que conta) e o plano mensal, depois
  * de "Confirmar".
  */
-function GoalQuestion({ onSaved, onDone }: { onSaved: () => void; onDone: () => void }) {
+function GoalQuestion({
+  onSaved,
+  onDone,
+  initialGoalId,
+  initialTargetCents,
+}: {
+  onSaved: () => void;
+  onDone: () => void;
+  initialGoalId?: string;
+  initialTargetCents?: bigint;
+}) {
   const f = useFutureContext();
   const history = useContext(HistoryContext);
   const id = useId();
   const input = f.input;
   const goals = (input?.goals ?? []).filter((g) => g.status === "active");
   const start = input?.startMonth ?? "";
-  const [pick, setPick] = useState<string>(goals[0]?.id ?? NEW);
+  const [pick, setPick] = useState<string>(
+    initialGoalId && goals.some((g) => g.id === initialGoalId) ? initialGoalId : (goals[0]?.id ?? NEW),
+  );
   const goal = goals.find((g) => g.id === pick);
   const [name, setName] = useState("");
-  const [targetReais, setTargetReais] = useState(goal ? toReais(goal.target) : 5000);
+  const [targetReais, setTargetReais] = useState(
+    initialTargetCents ? toReais(((initialTargetCents + 99n) / 100n) * 100n) : goal ? toReais(goal.target) : 5000,
+  );
   // Prazo como dia. Um objetivo salvo tem prazo por mês: vira o último dia dele.
   const [deadline, setDeadline] = useState(
     goal?.deadlineMonth ? endOfMonth(goal.deadlineMonth) : start ? endOfMonth(addMonths(start, 12)) : "",
@@ -1198,6 +1470,9 @@ function GoalQuestion({ onSaved, onDone }: { onSaved: () => void; onDone: () => 
   // dá para juntar até a mesma data (outro valor).
   const alternatives: Alternative[] = [];
   let goalNote: string | null = null;
+  const goalPlanned = plannedTotal(goals, first, goal?.id);
+  const goalRoom = history ? roomFor(history, goalPlanned) : null;
+  const gapCents: bigint = goalRoom !== null && need > goalRoom ? need - (goalRoom > 0n ? goalRoom : 0n) : 0n;
   if (verdict && verdict.level !== "ok" && !tooSoon && history && need > 0n) {
     const planned = plannedTotal(goals, first, goal?.id);
     const total = history.kept.length;
@@ -1259,7 +1534,8 @@ function GoalQuestion({ onSaved, onDone }: { onSaved: () => void; onDone: () => 
   return (
     <div className="fut-sim-sheet-body">
       <VerdictBlock verdict={verdict} empty="Digam quanto e até quando e a resposta aparece aqui.">
-        <Alternatives options={alternatives} note={goalNote} verdict={verdict} />
+        <HistoryProof history={history} planned={goalPlanned} commit={need} />
+        <Alternatives options={alternatives} note={goalNote} verdict={verdict} gapCents={gapCents} />
       </VerdictBlock>
 
       <div className="fut-sim-controls">
