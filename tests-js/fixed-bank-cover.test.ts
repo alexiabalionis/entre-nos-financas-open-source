@@ -1,11 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { openDatabase } from "../src/server/db.ts";
+import { readProjection } from "../src/server/projection.ts";
+import { changeDueDate } from "../src/server/recurrence-occurrence.ts";
+import { readRoutine } from "../src/server/routine.ts";
 import {
   coverName,
   pickCover,
   type CoverLine,
   type OpenSeriesItem,
 } from "../src/server/fixed-bank-cover.ts";
+import { fixedBill, slotsOf } from "./no-double-count-helpers.ts";
+import { bankWorld, stateOf } from "./value-contracts-helpers.ts";
 
 const item = (over: Partial<OpenSeriesItem>): OpenSeriesItem => ({
   id: "i1",
@@ -112,4 +118,122 @@ test("sem o nome na descrição, só o valor exato no dia do vencimento cobre", 
   assert.equal(pickCover(lesson, [{ ...pix, transaction_date: "2026-12-02" }], new Set()), null);
   assert.equal(pickCover(lesson, [{ ...pix, cents: "45100" }], new Set()), null);
   assert.equal(pickCover(lesson, [pix], new Set(["val"])), null);
+});
+
+test("conta fixa no cartão é coberta na data da cobrança e conta uma vez na fatura", async () => {
+  const db = await openDatabase();
+  try {
+    const today = "2026-11-11";
+    const w = await bankWorld(db, "cobertura-cartao", today);
+    const series = await fixedBill(w, {
+      label: "Streaming",
+      cents: 15000,
+      start: "2026-11-15",
+      frequency: "year",
+      account: w.card,
+      today,
+    });
+    const [slot] = await slotsOf(db, series);
+    assert.deepEqual([slot.month, slot.due], ["2026-12-01", "2026-12-20"]);
+
+    const totals = async () => {
+      const { summary, outflow } = await stateOf(w, "2026-12");
+      return {
+        spent: summary.expense_cents,
+        open: outflow.reduce((sum, row) => sum + BigInt(row.open_planned_cents), 0n),
+        committed: outflow.reduce((sum, row) => sum + BigInt(row.committed_cents), 0n),
+      };
+    };
+    assert.deepEqual(await totals(), { spent: "0", open: 15000n, committed: 15000n });
+
+    await w.pending({ local: w.card, date: "2026-11-15", description: "STREAMING", cents: -15000 });
+    assert.deepEqual(await totals(), { spent: "15000", open: 0n, committed: 15000n });
+    assert.deepEqual((await stateOf(w, "2026-12")).outflow.map((row) => row.category_id), [w.housing]);
+    assert.equal((await stateOf(w, "2026-11")).summary.expense_cents, "0");
+  } finally {
+    await db.close();
+  }
+});
+
+test("compra de outro estabelecimento na mesma data e valor não cobre a conta fixa do cartão", async () => {
+  const db = await openDatabase();
+  try {
+    const today = "2026-11-11";
+    const w = await bankWorld(db, "cobertura-outro-estabelecimento", today);
+    await fixedBill(w, {
+      label: "Streaming", cents: 15000, start: "2026-11-15",
+      frequency: "year", account: w.card, today,
+    });
+    await w.pending({ local: w.card, date: "2026-11-15", description: "FARMACIA", cents: -15000 });
+
+    const { summary, outflow } = await stateOf(w, "2026-12");
+    assert.equal(summary.expense_cents, "15000");
+    assert.equal(outflow.reduce((sum, row) => sum + BigInt(row.committed_cents), 0n), 30000n);
+    assert.equal(outflow.find((row) => row.category_id === w.housing)?.open_planned_cents, "15000");
+  } finally {
+    await db.close();
+  }
+});
+
+test("cobertura do orçamento preserva outra cobrança prevista no caixa projetado", async () => {
+  const db = await openDatabase();
+  try {
+    const today = "2026-11-11";
+    const w = await bankWorld(db, "cobertura-projecao", today);
+    await fixedBill(w, {
+      label: "Streaming", cents: 15000, start: "2026-11-15",
+      frequency: "year", account: w.card, today,
+    });
+    await fixedBill(w, {
+      label: "Internet", cents: 15000, start: "2026-11-25",
+      frequency: "year", account: w.card, today,
+    });
+    await w.pending({ local: w.card, date: "2026-11-15", description: "STREAMING", cents: -15000 });
+    await db.query(
+      "INSERT INTO manual_card_bills(household_id,account_id,month,amount_cents,due_date,paid,updated_by) VALUES($1,$2,'2026-12-01',15000,'2026-12-20',false,$3)",
+      [w.user.familyId, w.card, w.user.userId],
+    );
+
+    const projection = await readProjection(db, w.user, { today, horizonEnd: "2026-12-21" });
+    const due = projection.flows.filter((flow) => flow.cons.date === "2026-12-20");
+    assert.deepEqual(due.map((flow) => [flow.key, flow.cons.cents]), [
+      [`bill:${w.card}:2026-12`, 15000n],
+      ["cardplan:2026-12", 15000n],
+    ]);
+  } finally {
+    await db.close();
+  }
+});
+
+test("conta fixa em conta corrente continua coberta pela data de vencimento editada", async () => {
+  const db = await openDatabase();
+  try {
+    const today = "2026-11-01";
+    const w = await bankWorld(db, "cobertura-corrente", today);
+    const series = await fixedBill(w, {
+      label: "Condomínio",
+      cents: 15000,
+      start: "2026-11-05",
+      frequency: "year",
+      account: w.bank,
+      today,
+    });
+    const [slot] = await slotsOf(db, series);
+    await changeDueDate(db, w.user, {
+      item_id: slot.id,
+      version: slot.version,
+      due_date: "2026-11-25",
+    });
+    const bankId = await w.pending({
+      local: w.bank,
+      date: "2026-11-25",
+      description: "PIX TITULAR SINTETICO",
+      cents: -15000,
+      group: "expense",
+    });
+    const { items } = await readRoutine(db, w.user, "2026-11");
+    assert.equal(items.find((entry) => entry.id === slot.id)?.bank_cover?.bank_transaction_id, bankId);
+  } finally {
+    await db.close();
+  }
 });

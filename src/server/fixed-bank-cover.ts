@@ -63,7 +63,12 @@ function maxDays(frequency: string): number {
 
 const dayNumber = (date: string) => Date.parse(date + "T00:00:00Z") / DAY_MS;
 
-export function pickCover(item: OpenSeriesItem, lines: readonly CoverLine[], used: Set<string>): CoverLine | null {
+export function pickCover(
+  item: OpenSeriesItem,
+  lines: readonly CoverLine[],
+  used: Set<string>,
+  options: { requireName?: boolean } = {},
+): CoverLine | null {
   const name = coverName(item.match_text, item.label);
   const days = maxDays(item.frequency);
   const sameAccount = (l: CoverLine) =>
@@ -79,6 +84,7 @@ export function pickCover(item: OpenSeriesItem, lines: readonly CoverLine[], use
     : [];
   const found = pickPayment(candidates, item, name, used);
   if (found) return candidates.find((l) => l.id === found.id) ?? null;
+  if (options.requireName) return null;
   // Sem o nome na descrição (Pix para a pessoa, não para "Aulas"): só o valor
   // exato no próprio dia do vencimento conta como o pagamento desta conta.
   return (
@@ -97,13 +103,19 @@ export async function readBankCover(
   tx: Transaction,
   familyId: string,
   months: readonly string[],
+  options: { matchCardChargeDate?: boolean } = {},
 ): Promise<Map<string, BankCover & { category_id: string | null }>> {
   const cover = new Map<string, BankCover & { category_id: string | null }>();
   if (!months.length) return cover;
+  const matchCardChargeDate = options.matchCardChargeDate === true;
+  // O orçamento por competência pode usar a cobrança prevista do cartão.
+  // O caixa projetado usa o vencimento ao conciliar os totais da fatura.
   const items = (
     await tx.query<OpenSeriesItem>(
       `SELECT i.id, i.month::text AS month, i.planned_cents::text AS planned_cents, i.category_id,
-              COALESCE(i.due_date, o.expected_date)::text AS expected_date, r.account_id, COALESCE(a.kind='card', false) AS card,
+              (CASE WHEN $3::boolean AND a.kind='card' THEN o.expected_date
+                    ELSE COALESCE(i.due_date, o.expected_date) END)::text AS expected_date,
+              r.account_id, COALESCE(a.kind='card', false) AS card,
               r.frequency, r.match_text, r.label
          FROM monthly_items i
          JOIN recurrence_occurrences o ON o.household_id=i.household_id AND o.monthly_item_id=i.id
@@ -114,7 +126,7 @@ export async function readBankCover(
           AND i.event_id IS NULL AND i.paid_cents IS NULL AND i.planned_cents IS NOT NULL
           AND i.currency='BRL' AND to_char(i.month,'YYYY-MM')=ANY($2)
         ORDER BY o.expected_date, i.id`,
-      [familyId, months],
+      [familyId, months, matchCardChargeDate],
     )
   ).rows;
   if (!items.length) return cover;
@@ -154,7 +166,9 @@ export async function readBankCover(
   const used = new Set<string>();
   for (const item of items) {
     const lines = item.account_id === null ? [...card, ...checking] : item.card ? card : checking;
-    const line = pickCover(item, lines, used);
+    const line = pickCover(item, lines, used, {
+      requireName: matchCardChargeDate && item.card,
+    });
     if (!line) continue;
     used.add(line.id);
     cover.set(item.id, {
