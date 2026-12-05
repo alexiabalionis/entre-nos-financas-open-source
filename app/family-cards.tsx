@@ -617,16 +617,23 @@ function ManualCardForm({
 }) {
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
+  const [removing, setRemoving] = useState(false);
   const value = (v: string | null | undefined) =>
     v == null
       ? ""
       : (BigInt(v) / 100n).toString() +
         "," +
         (BigInt(v) % 100n).toString().padStart(2, "0");
-  async function save(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
+  const existing = card.manual_bill;
+  const expectedBill = existing && { amount_cents: existing.amount_cents, due_date: existing.due_date, paid: existing.paid };
+  const source = {
+    limit: value(card.manual_limit_cents),
+    amount: value(existing?.amount_cents),
+    due_date: existing?.due_date ?? "",
+    paid: existing?.paid ?? false,
+  };
+  async function update(changes: Record<string, unknown>, success: string) {
     if (busy) return;
-    const data = new FormData(e.currentTarget);
     setBusy(true);
     setMessage("");
     try {
@@ -636,23 +643,37 @@ function ManualCardForm({
         body: JSON.stringify({
           account_id: card.local_account_id,
           month,
-          limit: data.get("limit"),
-          amount: data.get("amount"),
-          due_date: data.get("due_date"),
-          paid: data.get("paid") === "on",
+          ...changes,
         }),
       });
       const result = await r.json();
       if (!r.ok) throw new Error(result.error || "Não foi possível salvar.");
       await onRefresh();
-      setMessage(
-        "Salvo. Nenhuma compra ou pagamento foi lançado no histórico.",
-      );
+      setRemoving(false);
+      setMessage(success);
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Não foi possível salvar.");
     } finally {
       setBusy(false);
     }
+  }
+  function save(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget);
+    const limit = String(data.get("limit") ?? "").trim();
+    const amount = String(data.get("amount") ?? "").trim();
+    const due_date = String(data.get("due_date") ?? "");
+    const paid = data.get("paid") === "on";
+    const changedBill = amount !== source.amount || due_date !== source.due_date || paid !== source.paid;
+    const changedLimit = limit !== source.limit;
+    if (!changedLimit && !changedBill) {
+      setMessage("Nenhuma alteração para salvar.");
+      return;
+    }
+    void update({
+      ...(changedLimit ? { limit, expected_limit: card.manual_limit_cents } : {}),
+      ...(changedBill ? { amount, due_date, paid, expected_bill: expectedBill } : {}),
+    }, "Dados do cartão salvos.");
   }
   if (reader) return null;
   return (
@@ -661,7 +682,7 @@ function ManualCardForm({
         card.manual_bill ? "Editar limite e fatura" : "Informar limite e fatura"
       }
     >
-      <form className="card-cycle-form" onSubmit={save}>
+      <form className="card-cycle-form" key={JSON.stringify([month, source])} onSubmit={save}>
         <p className="ds-caption text-xs opacity-60">
           Fatura com vencimento em {month.slice(5)}/{month.slice(0, 4)}.
         </p>
@@ -670,7 +691,7 @@ function ManualCardForm({
             name="limit"
             inputMode="decimal"
             placeholder="Ex.: 5.000,00"
-            defaultValue={value(card.manual_limit_cents)}
+            defaultValue={source.limit}
           />
         </Field>
         <Field label="Valor da fatura (R$)">
@@ -678,7 +699,7 @@ function ManualCardForm({
             name="amount"
             inputMode="decimal"
             placeholder="Ex.: 850,00"
-            defaultValue={value(card.manual_bill?.amount_cents)}
+            defaultValue={source.amount}
           />
         </Field>
         <Field label="Vencimento da fatura">
@@ -691,14 +712,14 @@ function ManualCardForm({
             )
               .toISOString()
               .slice(0, 10)}
-            defaultValue={card.manual_bill?.due_date ?? ""}
+            defaultValue={source.due_date}
           />
         </Field>
         <label className="manual-card-paid">
           <input
             name="paid"
             type="checkbox"
-            defaultChecked={card.manual_bill?.paid ?? false}
+            defaultChecked={source.paid}
           />
           Esta fatura já foi paga
         </label>
@@ -710,12 +731,26 @@ function ManualCardForm({
           Salvar limite e fatura
         </Button>
       </form>
+      {existing && (removing ? (
+        <div className="flex flex-wrap items-center gap-2 py-2">
+          <p className="m-0 w-full text-sm text-muted">Remover a fatura informada deste mês e seu lembrete? Os movimentos do cartão ficam no Extrato.</p>
+          <Button type="button" onClick={() => setRemoving(false)} disabled={busy}>Cancelar</Button>
+          <Button type="button" onClick={() => void update({ remove_bill: true, expected_bill: expectedBill }, "Fatura informada removida.")} disabled={busy}>
+            Confirmar remoção
+          </Button>
+        </div>
+      ) : (
+        <Button type="button" onClick={() => setRemoving(true)} disabled={busy}>Remover fatura informada</Button>
+      ))}
       {message && (
         <p
           role="status"
           className="rounded-xl border border-info/25 bg-info-bg px-3.5 py-2.5 text-sm text-ink"
         >
           {message}
+          {message.startsWith("Outra pessoa alterou") && (
+            <Button type="button" onClick={() => void onRefresh()} disabled={busy}>Atualizar dados</Button>
+          )}
         </p>
       )}
     </Collapsible>
