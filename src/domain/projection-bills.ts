@@ -26,6 +26,21 @@ export type BillInput = {
   payments: BillPayment[];
 };
 
+export function settledBillPayments(payments: readonly BillPayment[]): bigint {
+  return payments.reduce((sum, p) => p.covered ? sum + p.cents : sum, 0n);
+}
+
+export function billSettlement(
+  totalCents: string | null,
+  payments: readonly BillPayment[],
+  paidManually = false,
+) {
+  if (totalCents === null) return { paid_cents: null, remaining_cents: null };
+  const total = BigInt(totalCents);
+  const remaining = paidManually ? 0n : max(total - settledBillPayments(payments), 0n);
+  return { paid_cents: (total - remaining).toString(), remaining_cents: remaining.toString() };
+}
+
 // Regra 3: fatura de cartão. Deriva (nom, cons) antes dos pagamentos, depois
 // abate pagamentos covered e agenda os não-covered futuros.
 export function reconcileBill(bill: BillInput, today: Day): ReconciledFlow[] {
@@ -67,18 +82,8 @@ export function reconcileBill(bill: BillInput, today: Day): ReconciledFlow[] {
   }
 
   // Pagamentos covered abatem o restante (nom e cons separados, nunca abaixo de 0).
-  let coveredSum = 0n;
-  const scheduledPayments: BillPayment[] = [];
-  for (const payment of bill.payments) {
-    if (payment.covered) {
-      coveredSum += payment.cents;
-    } else if (dateOnly(payment.date) >= today) {
-      // Pagamento não refletido ainda, com data futura: AGENDADO.
-      scheduledPayments.push(payment);
-    }
-    // Não covered e vencido: sem evento e sem agendamento conhecido; o valor
-    // continua no restante da fatura (cai no fluxo do vencimento).
-  }
+  const coveredSum = settledBillPayments(bill.payments);
+  const scheduledPayments = bill.payments.filter((p) => !p.covered && dateOnly(p.date) >= today);
 
   let nomRemaining = max(nomBase - coveredSum, 0n);
   let consRemaining = max(consBase - coveredSum, 0n);

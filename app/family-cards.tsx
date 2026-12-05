@@ -94,7 +94,7 @@ export function CardsPanel({
         aria-label={
           hidden
             ? "Valores ocultos"
-            : "Distribuição das faturas por cartão; valores na lista abaixo"
+            : "Distribuição do saldo a pagar por cartão, com valores na lista abaixo"
         }
       >
         {!hidden &&
@@ -113,7 +113,7 @@ export function CardsPanel({
         {overview.unknown
           ? `${overview.unknown} cartão(ões) com valor a conferir. `
           : ""}
-        Faturas e compras não são somadas duas vezes.
+        Saldo a pagar por cartão.
       </p>
       {cards.map((c) => (
         <details
@@ -160,7 +160,7 @@ export function CardsPanel({
                     ?.months.find((m) => m.due_month === month);
                   const firstBankBill = c.bills[0];
                   const hasReviewBill = c.bills.some((b) => b.needs_review);
-                  if (projBill) {
+                  if (projBill && !firstBankBill) {
                     const isClosedBank =
                       projBill.source === "bank" &&
                       !projBill.provisional &&
@@ -172,9 +172,7 @@ export function CardsPanel({
                     ) : (
                       <StatusChip tone="accent" label="Estimativa" />
                     );
-                    const dueLabel = firstBankBill?.due_date
-                      ? brDate(firstBankBill.due_date)
-                      : c.projection
+                    const dueLabel = c.projection
                         ? brDate(c.projection.due_date)
                         : null;
                     const amount =
@@ -213,38 +211,37 @@ export function CardsPanel({
                     );
                   }
                   if (firstBankBill) {
-                    return (
+                    return c.bills.map((b) => (
                       <Bill
-                        title={
-                          "Fatura com vencimento em " +
-                          brDate(firstBankBill.due_date)
-                        }
+                        key={b.id}
+                        title="Saldo da fatura"
                         amount={
-                          firstBankBill.needs_review
+                          b.needs_review
                             ? "Conferir valor"
-                            : money(firstBankBill.total_cents)
+                            : money(b.remaining_cents)
                         }
                         status={
-                          firstBankBill.needs_review ? (
+                          b.needs_review ? (
                             <StatusChip tone="warn" label="A conferir" />
                           ) : (
-                            <StatusChip tone="ok" label="Fechada" />
+                            <BillPaymentStatus paid={b.paid_cents} remaining={b.remaining_cents} />
                           )
                         }
-                        sub={
-                          firstBankBill.close_date
-                            ? "Fechamento: " + brDate(firstBankBill.close_date)
-                            : "Informada pelo banco"
-                        }
+                        sub={<>Vencimento: {brDate(b.due_date)}</>}
                       >
-                        {firstBankBill.needs_review && (
+                        {b.needs_review && (
                           <small className="block text-xs text-warn">
                             O provedor retornou um valor que precisa de conferência
                             no banco.
                           </small>
                         )}
+                        {!!b.paid_cents && b.paid_cents !== "0" && (
+                          <small className="block text-xs text-muted">
+                            Total {money(b.total_cents)} · Pago {money(b.paid_cents)}
+                          </small>
+                        )}
                       </Bill>
-                    );
+                    ));
                   }
                   if (c.projection) {
                     return (
@@ -287,16 +284,19 @@ export function CardsPanel({
                 })()
               : c.manual_bill && (
                   <Bill
-                    title="Fatura informada"
-                    amount={money(c.manual_bill.amount_cents)}
+                    title="Saldo da fatura informada"
+                    amount={money(c.manual_bill.remaining_cents)}
                     status={
-                      <StatusChip
-                        tone={c.manual_bill.paid ? "ok" : "warn"}
-                        label={c.manual_bill.paid ? "Paga" : "Em aberto"}
-                      />
+                      <BillPaymentStatus paid={c.manual_bill.paid_cents} remaining={c.manual_bill.remaining_cents} />
                     }
                     sub={<>Vencimento: {brDate(c.manual_bill.due_date)}</>}
-                  />
+                  >
+                    {!!c.manual_bill.paid_cents && c.manual_bill.paid_cents !== "0" && (
+                      <small className="block text-xs text-muted">
+                        Total {money(c.manual_bill.amount_cents)} · Pago {money(c.manual_bill.paid_cents)}
+                      </small>
+                    )}
+                  </Bill>
                 )}
             {(() => {
               const total = c.connected
@@ -382,6 +382,13 @@ export function CardsPanel({
 }
 
 /** Bloco de fatura: título/status/sub à esquerda, valor à direita, notas abaixo. */
+function BillPaymentStatus({ paid, remaining }: { paid: string | null; remaining: string | null }) {
+  if (!paid || paid === "0") return <StatusChip tone="neutral" label={remaining === "0" ? "Sem saldo" : "Em aberto"} />;
+  return remaining === "0"
+    ? <StatusChip tone="ok" label="Paga" />
+    : <StatusChip tone="warn" label="Paga em parte" />;
+}
+
 function Bill({
   title,
   sub,

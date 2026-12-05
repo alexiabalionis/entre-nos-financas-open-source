@@ -4,13 +4,13 @@ type AgendaCard = {
   id: string;
   local_account_id: string;
   name: string;
-  manual_bill: { amount_cents: string; due_date: string; paid: boolean } | null;
-  bills: readonly { needs_review: boolean; due_date: string }[];
+  manual_bill: { amount_cents: string; due_date: string; paid: boolean; remaining_cents?: string | null } | null;
+  bills: readonly { id?: string; needs_review: boolean; due_date: string; remaining_cents?: string | null }[];
   projection: { total_cents: string; due_date: string; needs_review: boolean } | null;
 };
 
 type AgendaEntry = {
-  source: "plan" | "manual" | "cycle" | "bank-review";
+  source: "plan" | "manual" | "cycle" | "bank" | "bank-review";
   id: string;
   target: string;
   title: string;
@@ -38,11 +38,17 @@ export function paymentAgenda(
       const due = bills.filter((bill) => bill.needs_review).map((bill) => bill.due_date).sort()[0];
       if (due)
         rows.push({ ...base, source: "bank-review", due_date: due, amount_cents: null });
+      for (const bill of bills) {
+        if (bill.needs_review || BigInt(bill.remaining_cents ?? "0") <= 0n) continue;
+        rows.push({ ...base, id: bill.id ?? `${card.id}:${bill.due_date}`, source: "bank",
+          due_date: bill.due_date, amount_cents: bill.remaining_cents! });
+      }
     } else if (manual) {
-      if (!manual.paid && BigInt(manual.amount_cents) > 0n)
+      const remaining = manual.remaining_cents ?? manual.amount_cents;
+      if (!manual.paid && BigInt(remaining) > 0n)
         rows.push({
           ...base, source: "manual", due_date: manual.due_date,
-          amount_cents: manual.amount_cents,
+          amount_cents: remaining,
         });
     } else if (projection && !projection.needs_review && BigInt(projection.total_cents) > 0n) {
       rows.push({

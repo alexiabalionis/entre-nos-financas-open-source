@@ -15,6 +15,8 @@ import { asUser } from "./db.ts";
 import type { Identity } from "./auth.ts";
 import { dateOnly, normalize } from "../domain/finance.ts";
 import { billPayment } from "../domain/bank-analysis.ts";
+import { billSettlement } from "../domain/projection-bills.ts";
+import { readStatementPayments, statementKey } from "./bill-payments.ts";
 
 export async function readCards(db: Database, u: Identity, month: string) {
   dateOnly(month + "-01");
@@ -69,22 +71,6 @@ export async function readCards(db: Database, u: Identity, month: string) {
         available_credit_cents: null,
         credit_limits_review: false,
       });
-    const bills = (
-      await tx.query<{
-        id: string;
-        bank_account_id: string;
-        remote_id: string;
-        due_date: string;
-        close_date: string | null;
-        total_cents: string | null;
-        raw_total: string;
-        needs_review: boolean;
-        read_at: string;
-      }>(
-        `SELECT id,bank_account_id,remote_id,due_date::text,close_date::text,total_cents::text,raw_total,needs_review,read_at::text FROM bank_card_bills WHERE household_id=$1 AND due_date>=$2::date AND due_date<($2::date+interval '1 month') ORDER BY due_date`,
-        [u.familyId, month + "-01"],
-      )
-    ).rows;
     const cycles = (
       await tx.query<{
         account_id: string;
@@ -102,17 +88,6 @@ export async function readCards(db: Database, u: Identity, month: string) {
       await tx.query<{ account_id: string; limit_cents: string | null }>(
         "SELECT account_id,limit_cents::text FROM manual_card_settings WHERE household_id=$1",
         [u.familyId],
-      )
-    ).rows;
-    const manualBills = (
-      await tx.query<{
-        account_id: string;
-        amount_cents: string;
-        due_date: string;
-        paid: boolean;
-      }>(
-        "SELECT account_id,amount_cents::text,due_date::text,paid FROM manual_card_bills WHERE household_id=$1 AND month=$2::date",
-        [u.familyId, month + "-01"],
       )
     ).rows;
     const rows = (
@@ -161,13 +136,12 @@ export async function readCards(db: Database, u: Identity, month: string) {
       account_id,
       cents: cents.toString(),
     }));
-    // Hoje no fuso do app, uma vez. Serve para separar a versão de ciclo
-    // vigente da agendada e para derivar o fechamento da fatura aberta.
-    const today = (
-      await tx.query<{ today: string }>(
-        "SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date::text AS today",
-      )
-    ).rows[0].today;
+    const today = syncToday;
+    const statements = await readStatementPayments(tx, u.familyId, competence, [month], today);
+    const bills = statements.bank.filter((bill) => bill.due_date.startsWith(month));
+    const manualBills = statements.manual.filter((bill) => bill.month === month);
+    const statementPayments = (card: string, due: string) =>
+      statements.payments.get(statementKey(card, due)) ?? [];
     return accounts.map((a) => {
       const observations = rows.filter(
         (r) => r.bank_account_id === a.id && r.status !== "ignored",
@@ -271,13 +245,16 @@ export async function readCards(db: Database, u: Identity, month: string) {
             purchase_ids: estimatedPurchases.map((r) => r.id),
           }
         : null;
+      const manual = manualBills.find((b) => b.account_id === a.local_account_id);
       return {
         ...a,
         manual_limit_cents:
           manualSettings.find((s) => s.account_id === a.local_account_id)
             ?.limit_cents ?? null,
-        manual_bill:
-          manualBills.find((b) => b.account_id === a.local_account_id) ?? null,
+        manual_bill: manual ? {
+          ...manual,
+          ...billSettlement(manual.amount_cents, statementPayments(a.local_account_id, manual.due_date), manual.paid),
+        } : null,
         cycle: cycle ?? null,
         cycle_schedule: cycleSchedule,
         projection,
@@ -291,8 +268,9 @@ export async function readCards(db: Database, u: Identity, month: string) {
             : null,
         bills: bills
           .filter((b) => b.bank_account_id === a.id)
-          .map((b) => ({
+          .map(({ payments: _payments, local_account_id: _account, ...b }) => ({
             ...b,
+            ...billSettlement(b.needs_review ? null : b.total_cents, statementPayments(a.local_account_id, b.due_date)),
             assigned_purchase_cents: sum(
               purchases.filter((r) => r.card_meta.bill_id === b.remote_id),
             ),

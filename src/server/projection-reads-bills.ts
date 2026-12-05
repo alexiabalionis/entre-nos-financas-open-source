@@ -9,6 +9,8 @@ import {
   stripInstallmentMarker,
 } from "../domain/projection-installments.ts";
 import type { BillInput, BillPayment } from "../domain/projection-bills.ts";
+import { readStatementPayments, statementKey } from "./bill-payments.ts";
+import { settledToday } from "./bank-settled.ts";
 import {
   CARD_LOOKBACK_MONTHS,
   competenceOf,
@@ -20,24 +22,6 @@ import {
 // de cartão é sempre a do núcleo (card-competence), nunca reimplementada. Toda
 // leitura é por família (RLS cuida do escopo); nada aqui registra lançamento.
 
-type RawBill = {
-  bank_account_id: string;
-  local_account_id: string;
-  remote_id: string;
-  due_date: string;
-  close_date: string | null;
-  total_cents: string | null;
-  needs_review: boolean;
-  payments: { id?: string; cents?: string; date?: string; covered?: boolean }[];
-};
-type ManualBill = {
-  account_id: string;
-  month: string;
-  amount_cents: string;
-  due_date: string;
-  paid: boolean;
-};
-
 // Faturas por cartão e mês de vencimento -> BillInput[]. Fonte do banco
 // (bank_card_bills: total, needs_review, payments), manual (manual_card_bills) e
 // a estimativa (compras do ciclo que caem no mês + parcelas derivadas). A
@@ -48,8 +32,9 @@ export async function readBills(
   familyId: string,
   competence: CardCompetenceContext,
   months: string[],
+  today = settledToday(),
 ): Promise<BillInput[]> {
-  return (await readBillsDetailed(tx, familyId, competence, months)).bills;
+  return (await readBillsDetailed(tx, familyId, competence, months, today)).bills;
 }
 
 // Linha de parcela observada, com a descrição original e o mês de competência.
@@ -76,24 +61,10 @@ export async function readBillsDetailed(
   familyId: string,
   competence: CardCompetenceContext,
   months: string[],
+  today = settledToday(),
 ): Promise<BillsDetail> {
-  const bankBills = (
-    await tx.query<RawBill>(
-      `SELECT b.bank_account_id,ba.local_account_id,b.remote_id::text,b.due_date::text,
-        b.close_date::text,b.total_cents::text,b.needs_review,b.payments
-       FROM bank_card_bills b JOIN bank_accounts ba ON ba.id=b.bank_account_id
-       WHERE b.household_id=$1 AND to_char(b.due_date,'YYYY-MM')=ANY($2)`,
-      [familyId, months],
-    )
-  ).rows;
-  const manualBills = (
-    await tx.query<ManualBill>(
-      `SELECT account_id,to_char(month,'YYYY-MM') AS month,amount_cents::text,due_date::text,paid
-       FROM manual_card_bills
-       WHERE household_id=$1 AND to_char(month,'YYYY-MM')=ANY($2)`,
-      [familyId, months],
-    )
-  ).rows;
+  const { bank, manual, payments } = await readStatementPayments(tx, familyId, competence, months, today);
+  const wanted = new Set(months);
   const detail = await estimateBills(tx, familyId, competence, months);
   const estimate = detail.estimate;
 
@@ -131,24 +102,20 @@ export async function readBillsDetailed(
     return s;
   };
 
-  for (const b of bankBills) {
+  for (const b of bank) {
     const dueMonth = b.due_date.slice(0, 7);
+    if (!wanted.has(dueMonth)) continue;
     const s = slot(b.local_account_id, dueMonth, b.due_date);
-    s.bankTotal = b.total_cents === null ? null : BigInt(b.total_cents);
-    s.bankClosed = b.close_date !== null;
-    s.needsReview = b.needs_review;
-    for (const p of b.payments ?? [])
-      if (p.cents !== undefined && p.date !== undefined)
-        s.payments.push({
-          id: p.id ?? `${b.remote_id}:${s.payments.length}`,
-          cents: BigInt(p.cents),
-          date: p.date,
-          covered: p.covered ?? false,
-        });
+    if (b.total_cents !== null) s.bankTotal = (s.bankTotal ?? 0n) + BigInt(b.total_cents);
+    s.bankClosed ||= b.close_date !== null;
+    s.needsReview ||= b.needs_review;
+    s.payments.push(...(payments.get(statementKey(b.local_account_id, b.due_date)) ?? []));
   }
-  for (const b of manualBills) {
+  for (const b of manual) {
+    if (!wanted.has(b.month)) continue;
     const s = slot(b.account_id, b.month, b.due_date);
     s.manual = { amount: BigInt(b.amount_cents), paid: b.paid };
+    s.payments.push(...(payments.get(statementKey(b.account_id, b.due_date)) ?? []));
   }
   for (const [key, cents] of estimate) {
     const [card, dueMonth] = key.split("|");
