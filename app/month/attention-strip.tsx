@@ -111,6 +111,7 @@ export function AttentionStrip({
               plan: "Plano do mês",
               manual: "Fatura informada",
               cycle: "Estimativa pelo ciclo",
+              bank: "Fatura do banco",
               "bank-review": "Fatura do banco",
             }[entry.source];
             const content = (

@@ -1,9 +1,10 @@
 type CardOverviewInput = {
   id: string;
   name: string;
-  manual_bill: { amount_cents: string; due_date: string; paid: boolean } | null;
+  manual_bill: { amount_cents: string; due_date: string; paid: boolean; remaining_cents?: string | null } | null;
   bills: {
     total_cents: string | null;
+    remaining_cents?: string | null;
     needs_review: boolean;
     due_date: string;
   }[];
@@ -22,14 +23,14 @@ export function cardOverview(cards: CardOverviewInput[]) {
     if (c.bills.length) {
       if (c.bills.every((b) => !b.needs_review && b.total_cents !== null)) {
         amount = c.bills
-          .reduce((n, b) => n + BigInt(b.total_cents!), 0n)
+          .reduce((n, b) => n + BigInt(b.remaining_cents ?? b.total_cents!), 0n)
           .toString();
         source = "Fatura do banco";
         due = c.bills.map((b) => b.due_date).sort()[0];
       }
     } else if (c.manual_bill) {
-      amount = c.manual_bill.amount_cents;
-      source = c.manual_bill.paid
+      amount = c.manual_bill.paid ? "0" : (c.manual_bill.remaining_cents ?? c.manual_bill.amount_cents);
+      source = c.manual_bill.paid || (amount === "0" && c.manual_bill.amount_cents !== "0")
         ? "Fatura informada · paga"
         : "Fatura informada";
       due = c.manual_bill.due_date;

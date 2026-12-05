@@ -91,6 +91,7 @@ function billTotal(
   ofMonth: CardRecurring[],
   pendingRecurring: CardRecurring[],
 ): bigint {
+  if (b.manual?.paid || b.payments.some((p) => p.covered)) return total;
   if (b.bankTotal !== null || b.manual !== null) {
     const recurringSum = ofMonth.reduce((s, r) => s + r.cents, 0n);
     return recurringSum > total ? recurringSum : total;
@@ -202,7 +203,7 @@ export async function readCards(
   cardRecurring: CardRecurring[],
 ): Promise<CardFuture[]> {
   const competence = await loadCardCompetence(tx, familyId);
-  const detail = await readBillsDetailed(tx, familyId, competence, months);
+  const detail = await readBillsDetailed(tx, familyId, competence, months, today);
   const names = new Map(
     (await tx.query<{ id: string; name: string }>("SELECT id,name FROM accounts WHERE household_id=$1 AND kind='card'", [familyId])).rows.map(
       (a) => [a.id, a.name],
