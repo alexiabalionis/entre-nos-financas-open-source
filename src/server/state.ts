@@ -234,7 +234,9 @@ export async function readState(
     // (budgets) e a linha usa a categoria da conta fixa (escolha do usuário).
     const bankCover =
       currency === "BRL"
-        ? await readBankCover(tx, user.familyId, [month.slice(0, 7)])
+        ? await readBankCover(tx, user.familyId, [month.slice(0, 7)], {
+            matchCardChargeDate: true,
+          })
         : new Map<string, BankCover & { category_id: string | null }>();
     const coverCategory = new Map(
       [...bankCover.values()]
