@@ -129,7 +129,7 @@ export async function readRoutine(db: Database, user: Identity, month: string) {
         kind: string;
         transaction_date: string;
       }>(
-        `SELECT e.id,e.description,e.amount_cents::text,e.currency,e.kind,e.transaction_date::text FROM economic_events e JOIN accounts a ON a.id=e.account_id WHERE e.household_id=$1 AND ((a.kind<>'card' AND e.transaction_date>=$2::date AND e.transaction_date<($2::date+interval '1 month')) OR e.id IN (SELECT b.event_id FROM recurrence_occurrences o JOIN recurrences r ON r.household_id=o.household_id AND r.id=o.recurrence_id JOIN monthly_items i ON i.household_id=o.household_id AND i.id=o.monthly_item_id JOIN bank_transactions b ON b.id=o.match_bank_transaction_id WHERE o.household_id=$1 AND r.purpose='income' AND i.month=$2 AND NOT i.archived))`,
+        `SELECT e.id,e.description,e.amount_cents::text,e.currency,e.kind,e.transaction_date::text FROM economic_events e JOIN accounts a ON a.id=e.account_id WHERE e.household_id=$1 AND e.cancelled_at IS NULL AND ((a.kind<>'card' AND e.transaction_date>=$2::date AND e.transaction_date<($2::date+interval '1 month')) OR e.id IN (SELECT b.event_id FROM recurrence_occurrences o JOIN recurrences r ON r.household_id=o.household_id AND r.id=o.recurrence_id JOIN monthly_items i ON i.household_id=o.household_id AND i.id=o.monthly_item_id JOIN bank_transactions b ON b.id=o.match_bank_transaction_id WHERE o.household_id=$1 AND r.purpose='income' AND i.month=$2 AND NOT i.archived))`,
         [user.familyId, month + "-01"],
       )
     ).rows;
@@ -302,6 +302,11 @@ export async function checkItemTx(
   const amount = input.amount?.trim() ? inputCents(input.amount) : null;
   if (amount !== null && amount < 0n)
     throw new UserError("Informe um valor positivo.");
+  // A baixa e o cancelamento travam primeiro o movimento e depois o compromisso.
+  const event = input.event_id ? (await tx.query<{ currency: string; kind: string; account_id: string }>(
+    "SELECT currency,kind,account_id FROM economic_events WHERE household_id=$1 AND id=$2 AND cancelled_at IS NULL FOR UPDATE",
+    [user.familyId, input.event_id],
+  )).rows[0] : null;
   const item = (
     await tx.query<MonthlyItem>(
       "SELECT *,planned_cents::text FROM monthly_items WHERE household_id=$1 AND id=$2 AND NOT archived FOR UPDATE",
@@ -317,12 +322,6 @@ export async function checkItemTx(
     throw new UserError("Informe um valor maior que zero ou deixe em aberto.");
   let otherAccountAllowed = false;
   if (input.event_id) {
-    const event = (
-      await tx.query<{ currency: string; kind: string; account_id: string }>(
-        "SELECT currency,kind,account_id FROM economic_events WHERE household_id=$1 AND id=$2",
-        [user.familyId, input.event_id],
-      )
-    ).rows[0];
     const series =
       (await loadSeriesContexts(tx, user.familyId, [item.id])).get(item.id) ??
       null;

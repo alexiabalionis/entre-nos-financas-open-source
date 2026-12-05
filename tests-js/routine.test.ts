@@ -6,6 +6,8 @@ import { randomUUID } from "node:crypto";
 import { createFamily, type Identity } from "../src/server/auth.ts";
 import { openDatabase, asUser } from "../src/server/db.ts";
 import { applyPlanning } from "../src/server/assisted.ts";
+import { createManualEvent } from "../src/server/manual.ts";
+import { cancelEvent, restoreEvent } from "../src/server/event-cancel.ts";
 import {
   readRoutine,
   saveItem,
@@ -41,6 +43,39 @@ async function person(
     role: "owner",
   } as Identity;
 }
+
+test("lançamento cancelado deixa de sugerir ou confirmar baixa, e o compromisso vinculado volta a abrir", async () => {
+  const db = await openDatabase();
+  try {
+    const user = await person(db, "reconcile-cancelled");
+    const account = randomUUID();
+    await db.query(`INSERT INTO accounts(id,household_id,name,institution,currency,kind,created_by)
+      VALUES($1,$2,'Corrente','Banco teste','BRL','checking',$3)`, [account, user.familyId, user.userId]);
+    const saved = await saveItem(db, user, { month: "2026-11", label: "Internet",
+      purpose: "expense", amount: "88,00", currency: "BRL", due_date: "2026-11-12" });
+    const category = (await db.query<{ id: string }>(
+      "SELECT id FROM categories WHERE household_id=$1 AND name='Moradia'", [user.familyId],
+    )).rows[0].id;
+    const event = await createManualEvent(db, user, { account_id: account, date: "2026-11-12",
+      description: "Internet", amount: "-88,00", kind: "expense", category_id: category,
+      counter_account_id: null, counter_currency: null, counter_amount: null, related_event_id: null });
+    const item = async () => (await readRoutine(db, user, "2026-11")).items.find((i) => i.id === saved.id)!;
+    const request = async () => ({ id: saved.id, version: (await item()).version,
+      status: "done", amount: "88,00", date: "2026-11-12", event_id: event });
+    await checkItem(db, user, await request());
+    assert.equal((await item()).status, "done");
+    await cancelEvent(db, user, { event_id: event });
+    assert.deepEqual([(await item()).status, (await item()).event_id, (await item()).paid_cents], ["open", null, null]);
+    assert.ok(!JSON.stringify(await readRoutine(db, user, "2026-11")).includes(event));
+    await assert.rejects(checkItem(db, user, await request()), /não corresponde/);
+    await restoreEvent(db, user, { event_id: event });
+    assert.equal((await item()).status, "open");
+    await checkItem(db, user, await request());
+    assert.equal((await item()).event_id, event);
+  } finally {
+    await db.close();
+  }
+});
 test("existing spreadsheet becomes a checklist; paid and partial notes survive without new financial events", async () => {
   const db = new PGlite();
   await db.waitReady;

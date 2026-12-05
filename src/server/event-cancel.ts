@@ -25,7 +25,15 @@ export async function cancelEvent(db: Database, user: Identity, raw: unknown) {
       [input.reason || USER_CANCEL_REASON, input.event_id, user.familyId],
     );
     if (!result.rows.length) throw new UserError("Movimento indisponível ou já cancelado.");
-    await recordAudit(tx, user.familyId, user.userId, "event.cancel", input.event_id, {});
+    const reopened = await tx.query<{ id: string }>(
+      `UPDATE monthly_items SET status='open',paid_cents=NULL,paid_date=NULL,event_id=NULL,
+         version=version+1,updated_at=now()
+       WHERE household_id=$1 AND event_id=$2 AND NOT archived RETURNING id`,
+      [user.familyId, input.event_id],
+    );
+    await recordAudit(tx, user.familyId, user.userId, "event.cancel", input.event_id, {
+      reopened_items: reopened.rows.map((i) => i.id),
+    });
     return { event_id: input.event_id, cancelled: true };
   });
 }
