@@ -243,6 +243,34 @@ test("legado lista só fixa avulsa; converter reaproveita o item e gera as futur
   }
 });
 
+test("converter conta fixa sem categoria preenche a categoria e mantém o valor e a baixa", async () => {
+  const db = await openDatabase();
+  try {
+    const { user, legacy, view } = await family(db, "legado-sem-categoria");
+    const id = await legacy("Energia");
+    await asUser(db, user.userId, (tx) => tx.query(
+      "UPDATE monthly_items SET category_id=NULL, status='partial', paid_cents=15000 WHERE id=$1", [id],
+    ));
+    const old = (await view()).legacy.find((l) => l.item_id === id)!;
+    const body = { item_id: id, version: old.version, frequency: "month", today: TODAY };
+    await assert.rejects(convertLegacyItem(db, user, body), /Escolha a categoria/);
+    const category = (await asUser(db, user.userId, (tx) => tx.query<{ id: string }>(
+      "SELECT id FROM categories WHERE household_id=$1 AND name='Moradia'", [user.familyId],
+    ))).rows[0].id;
+    const converted = await convertLegacyItem(db, user, { ...body, category_id: category });
+    const current = (await asUser(db, user.userId, (tx) => tx.query(
+      "SELECT category_id,status,paid_cents::text,planned_cents::text FROM monthly_items WHERE id=$1", [id],
+    ))).rows[0];
+    assert.deepEqual(current, { category_id: category, status: "partial", paid_cents: "15000", planned_cents: old.planned_cents });
+    const series = (await asUser(db, user.userId, (tx) => tx.query<{ category_id: string }>(
+      "SELECT category_id FROM recurrences WHERE id=$1", [converted.recurrence_id],
+    ))).rows[0];
+    assert.equal(series.category_id, category);
+  } finally {
+    await db.close();
+  }
+});
+
 test("ciclo do cartão mudou: revisão lista só aberta, sem pagamento; mover tira da lista", async () => {
   const db = await openDatabase();
   try {

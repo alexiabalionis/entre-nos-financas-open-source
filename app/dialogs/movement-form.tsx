@@ -8,7 +8,9 @@ import { formValues } from "../lib/form.ts";
 import { today } from "../lib/dates.ts";
 import { isPairedKind, movementBody } from "./movement-payload.ts";
 import type { Data } from "../hooks/use-month-data.ts";
-import type { Currency } from "../../src/domain/finance.ts";
+import { normalize, type Currency } from "../../src/domain/finance.ts";
+
+const incomeCategory = (name: string) => /\b(RECEITAS?|RENDIMENTOS?|SALARIOS?)\b/.test(normalize(name));
 
 export function MovementForm({
   initialKind = "expense",
@@ -32,6 +34,8 @@ export function MovementForm({
   const account = accounts.find((a) => a.id === from),
     counter = accounts.find((a) => a.id === to),
     paired = isPairedKind(kind);
+  const recordingIncome = kind === "income" || kind === "yield";
+  const usualCategories = recordingIncome ? categories.filter((c) => incomeCategory(c.name)) : categories;
   return (
     <form
       className="flex flex-col gap-4"
@@ -151,7 +155,9 @@ export function MovementForm({
       </Field>
       {!paired && (
         <CategoryPicker
+          key={recordingIncome ? "income" : "expense"}
           categories={categories}
+          preferred={recordingIncome && usualCategories.length ? usualCategories : undefined}
           required
         />
       )}

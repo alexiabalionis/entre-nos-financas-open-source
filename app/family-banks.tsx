@@ -14,6 +14,8 @@ import { useMonthParam } from "./hooks/use-month-param";
 import { withMonth } from "./shell/routes";
 import { bankSetupStage } from "../src/domain/bank-onboarding.ts";
 import { formatted } from "../src/domain/format.ts";
+import { FamilyDialog } from "./dialogs/family-dialog";
+import { ManualAccountForm } from "./dialogs/manual-account-form";
 
 export function BankPanel({
   accounts,
@@ -32,6 +34,7 @@ export function BankPanel({
     [guideStep, setGuideStep] = useState<number | null>(null),
     [onboardingOpen, setOnboardingOpen] = useState(false),
     [renaming, setRenaming] = useState<RenameTarget | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
   const { busy, error, notice, setError, setNotice, run } = useAsyncAction({
     fallbackError: "Tente novamente.",
   });
@@ -125,17 +128,33 @@ export function BankPanel({
           Contas bancárias, carteiras e cartões vinculados ao seu planejamento.
           Só lemos os dados: nada é pago, transferido ou movimentado no banco.
         </p>
-        {data && !reader && (
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="plus"
-            onClick={() => openOnboarding(data.hasCredentials ? 3 : 1)}
-          >
-            {setupDone ? "Conectar outro banco" : "Adicionar conta"}
-          </Button>
-        )}
       </div>
+      {!reader && (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" size="sm" icon="plus" onClick={() => setManualOpen(true)}>
+            Cadastrar manualmente
+          </Button>
+          {data && (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="plus"
+              onClick={() => openOnboarding(data.hasCredentials ? 3 : 1)}
+            >
+              {setupDone ? "Conectar outro banco" : "Conectar banco"}
+            </Button>
+          )}
+        </div>
+      )}
+      {manualOpen && (
+        <FamilyDialog open title="Cadastrar conta ou cartão" busy={false} error="" onClose={() => setManualOpen(false)}>
+          <ManualAccountForm onSaved={async () => {
+            setManualOpen(false);
+            await refresh();
+            setNotice("Conta ou cartão cadastrado.");
+          }} />
+        </FamilyDialog>
+      )}
 
       {data && data.total > 0 && (
         <Callout

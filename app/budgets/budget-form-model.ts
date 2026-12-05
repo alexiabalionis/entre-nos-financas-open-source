@@ -1,7 +1,7 @@
 import { monthName } from "../fixed/fixed-actions-model.ts";
 import { moveMonth, monthTitle } from "../lib/dates.ts";
 
-export const CEILING_ERROR = "Digite o valor do teto, por exemplo 1.800,00.";
+export const CEILING_ERROR = "Informe um teto maior que R$ 0, por exemplo 1.800,00.";
 
 export type BudgetDraft = { categoryId: string; from: string; value: string };
 

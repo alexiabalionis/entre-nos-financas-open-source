@@ -41,6 +41,7 @@ export function SeriesFormDialog({
   const [values, setValues] = useState(defaults.values);
   const [submitted, setSubmitted] = useState(false);
   const { mode, minDate } = defaults;
+  const missingCategory = mode === "convert" && !defaults.values.categoryId;
   const errors = submitted ? validateSeriesForm(mode, values, minDate) : {};
   const context = targetContext(target, hidden);
 
@@ -89,6 +90,8 @@ export function SeriesFormDialog({
           categories={categories}
           minDate={minDate}
           next={nextText(values, { date: minDate })}
+          missingCategory={missingCategory}
+          categoryError={submitted && missingCategory && !values.categoryId}
         />
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Button variant="quiet" onClick={onClose} disabled={action.busy}>

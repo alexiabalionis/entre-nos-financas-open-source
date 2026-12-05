@@ -12,6 +12,7 @@ export function AmountStartFields({
   categories,
   withAmount = true,
   withCategory = true,
+  categoryRequired = false,
   dateLabel = "Começa em",
   dateHint,
 }: {
@@ -22,6 +23,7 @@ export function AmountStartFields({
   categories: { id: string; name: string; fixed?: boolean }[];
   withAmount?: boolean;
   withCategory?: boolean;
+  categoryRequired?: boolean;
   dateLabel?: string;
   dateHint?: string;
 }) {
@@ -58,7 +60,7 @@ export function AmountStartFields({
       )}
       <FieldError id={`${idPrefix}-error-start`} text={errors.startDate} />
       {withCategory && (
-        <CategoryPicker categories={categories} value={initial.categoryId} />
+        <CategoryPicker categories={categories} value={initial.categoryId} required={categoryRequired} />
       )}
     </>
   );

@@ -16,6 +16,7 @@ const convertSchema = z
     frequency: z.enum(["day", "week", "month", "year"]),
     every: z.number().int().min(1).max(366).default(1),
     start_date: isoDate.optional(),
+    category_id: z.uuid().optional(),
     today: isoDate.optional(),
   })
   .strict();
@@ -54,13 +55,20 @@ export async function convertLegacyItem(db: Database, user: Identity, raw: unkno
       throw new UserError("Esse item não é uma conta fixa avulsa.");
     if (item.version !== input.version) throw new UserError("O item mudou. Abra de novo e tente outra vez.");
     if (item.planned_cents === null || BigInt(item.planned_cents) <= 0n) throw new UserError("A conta precisa ter um valor previsto.");
+    const category = item.category_id ?? input.category_id;
+    if (!category) throw new UserError("Escolha a categoria da conta fixa.");
     const series: RecurrenceRow = {
       id: randomUUID(), household_id: user.familyId, purpose: "expense", label: item.label,
-      category_id: item.category_id, account_id: null, expected_cents: item.planned_cents,
+      category_id: category, account_id: null, expected_cents: item.planned_cents,
       frequency: input.frequency, every: input.every, start_date: input.start_date ?? item.due_date ?? item.month,
       end_date: null, paused: false, date_rule: "exact", planning_offset: 0, match_text: null,
     };
     await validateSeries(tx, user.familyId, series);
+    if (item.category_id === null)
+      await tx.query(
+        "UPDATE monthly_items SET category_id=$1,version=version+1,updated_at=now() WHERE household_id=$2 AND id=$3",
+        [category, user.familyId, input.item_id],
+      );
     await insertSeries(tx, user.userId, series, null);
     await insertOccurrence(tx, series, series.start_date, expectedDate(toRule(series), series.start_date), input.item_id);
     const created = await syncSeries(tx, user.userId, series, series.start_date, horizonEnd(today));

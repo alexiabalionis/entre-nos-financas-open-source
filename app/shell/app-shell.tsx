@@ -309,13 +309,14 @@ function SignedIn({
             <div className="flex items-center gap-1.5">
               <IconButton
                 icon="eye"
+                size="lg"
                 label={hidden ? "Mostrar valores" : "Ocultar valores"}
                 pressed={hidden}
                 onClick={() => setHidden(!hidden)}
               />
               <button
                 type="button"
-                className="ui-reset-btn inline-flex size-10 items-center justify-center rounded-full p-0.5 transition-transform active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="ui-reset-btn inline-flex size-11 items-center justify-center rounded-full p-0.5 transition-transform active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 data-tour={!isDesktop ? "profile" : undefined}
                 aria-label="Nosso espaço e configurações"
                 onClick={() => go("/espaco")}

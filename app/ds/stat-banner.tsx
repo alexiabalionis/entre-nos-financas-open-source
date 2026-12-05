@@ -105,7 +105,7 @@ export function StatBanner({
 
   const top = (
     <>
-      <div className="ds-stat-top flex items-center justify-between gap-3">
+      <div className="ds-stat-top flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
         <span
           className={cx(
             "ds-eyebrow text-xs font-medium tracking-wide",

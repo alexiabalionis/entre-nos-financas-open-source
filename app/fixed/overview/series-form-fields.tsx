@@ -8,8 +8,7 @@ import type { FormMode } from "./overview-form-model.ts";
 
 /**
  * Campos de "Criar conta fixa" (sugestão) e "Transformar em conta fixa" (item
- * antigo). Na conversão só frequência e início: nome, valor e categoria vêm do
- * item e não mudam aqui.
+ * antigo). Na conversão, categoria só aparece se estiver faltando no item.
  */
 export function SeriesFormFields({
   mode,
@@ -19,6 +18,8 @@ export function SeriesFormFields({
   categories,
   minDate,
   next,
+  missingCategory,
+  categoryError,
 }: {
   mode: FormMode;
   initial: FixedFormValues;
@@ -27,6 +28,8 @@ export function SeriesFormFields({
   categories: { id: string; name: string; fixed?: boolean }[];
   minDate: string;
   next: string;
+  missingCategory: boolean;
+  categoryError: boolean;
 }) {
   return (
     <>
@@ -58,8 +61,10 @@ export function SeriesFormFields({
         minDate={minDate}
         categories={categories}
         withAmount={mode === "create"}
-        withCategory={mode === "create"}
+        withCategory={mode === "create" || missingCategory}
+        categoryRequired={missingCategory}
       />
+      {categoryError && <p role="alert" className="text-sm text-danger">Escolha a categoria da conta fixa.</p>}
       {mode === "create" && (
         <PeriodFields initial={initial} errors={errors} idPrefix="overview" />
       )}
