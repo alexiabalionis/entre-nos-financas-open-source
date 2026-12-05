@@ -6,6 +6,9 @@ import { useSession } from "../session/session-context";
 import { useMonthData, monthCache } from "../hooks/use-month-data.ts";
 import { api } from "../lib/api.ts";
 import type { Action } from "../hooks/use-action.ts";
+import Link from "next/link";
+import { ManualAccountForm } from "./manual-account-form";
+import { withMonth } from "../shell/routes";
 
 const INVESTMENT_KINDS = ["investment_buy", "investment_sell", "yield"];
 
@@ -33,7 +36,7 @@ export function RecordMovementDialog({
 }) {
   const session = useSession();
   // Contas e categorias vêm do cache do mês (sem pedido novo quando já carregado).
-  const { data } = useMonthData(
+  const { data, reload } = useMonthData(
     month,
     "BRL",
     open ? session.user.email : null,
@@ -57,7 +60,15 @@ export function RecordMovementDialog({
       error={action.error}
       onClose={onClose}
     >
-      {data ? (
+      {data && !data.state.accounts.some((a) => a.currency === "BRL") ? (
+        <div className="flex flex-col gap-4">
+          <p className="m-0 text-sm text-muted">Cadastre a primeira conta em reais para registrar o movimento.</p>
+          <ManualAccountForm onSaved={reload} />
+          <Link href={withMonth("/espaco", month, { painel: "banks" })} onClick={onClose}>
+            Prefiro conectar meu banco
+          </Link>
+        </div>
+      ) : data ? (
         <MovementForm
           key={initialKind}
           initialKind={initialKind}

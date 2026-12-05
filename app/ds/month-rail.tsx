@@ -1,5 +1,6 @@
 "use client";
 import type { KeyboardEvent, ReactNode } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { IconButton } from "./icon-button.tsx";
 import { railKey } from "./month-rail-model.ts";
 import { cx, toneAttr } from "./shared";
@@ -30,13 +31,26 @@ export function MonthRail({
   nextLabel?: string;
 }) {
   const count = items.length;
+  const panel = useRef<HTMLDivElement>(null);
+  const focusMonth = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (focusMonth.current === selected) {
+      panel.current?.focus({ preventScroll: true });
+      focusMonth.current = null;
+    }
+  }, [selected]);
+
+  function selectMonth(i: number, followFocus: boolean) {
+    if (followFocus) focusMonth.current = i;
+    onSelect(i);
+  }
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.target !== e.currentTarget) return;
+    if (e.target !== e.currentTarget && e.target !== panel.current) return;
     const next = railKey(e.key, selected, count);
     if (next === null) return;
     e.preventDefault();
-    if (next !== selected) onSelect(next);
+    if (next !== selected) selectMonth(next, e.target === panel.current);
   };
 
   return (
@@ -57,7 +71,7 @@ export function MonthRail({
           ) : null;
           if (i === selected) {
             return (
-              <div key={it.key} className="ds-mrail-item is-selected" data-index={i} {...toneAttr(it.tone)}>
+              <div key={it.key} ref={panel} tabIndex={-1} role="group" aria-current="date" aria-label={`${it.label}, mês selecionado`} className="ds-mrail-item is-selected focus-visible:outline-2 focus-visible:outline-accent" data-index={i} {...toneAttr(it.tone)}>
                 <div className="ds-mrail-top">
                   <span className="ds-mrail-label">{it.label}</span>
                   {it.caption ? <span className="ds-mrail-caption">{it.caption}</span> : null}
@@ -76,7 +90,7 @@ export function MonthRail({
               className={cx("ds-mrail-item")}
               data-index={i}
               {...toneAttr(it.tone)}
-              onClick={() => onSelect(i)}
+              onClick={() => selectMonth(i, true)}
             >
               <span className="ds-mrail-label">{it.label}</span>
               {it.caption ? <span className="ds-mrail-caption">{it.caption}</span> : null}

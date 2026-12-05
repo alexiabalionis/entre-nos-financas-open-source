@@ -86,7 +86,7 @@ export function formDefaults(
   };
 }
 
-/** Na conversão só frequência e início mudam; o resto vem do item antigo e fica como está. */
+/** Na conversão a categoria existente é preservada, ou preenchida quando faltar. */
 export function mergeFormValues(
   mode: FormMode,
   base: FixedFormValues,
@@ -94,7 +94,7 @@ export function mergeFormValues(
 ): FixedFormValues {
   if (mode === "create") return edited;
   const { frequency, every, unit, startDate } = edited;
-  return { ...base, frequency, every, unit, startDate };
+  return { ...base, frequency, every, unit, startDate, categoryId: base.categoryId || edited.categoryId };
 }
 
 export function validateSeriesForm(

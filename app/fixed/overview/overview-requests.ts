@@ -24,7 +24,8 @@ export function formRequest(
   if (Object.keys(validateSeriesForm(mode, values, minDate)).length) return null;
   const rule = ruleParts(values);
   if (!rule) return null;
-  if (target.kind === "legacy")
+  if (target.kind === "legacy") {
+    if (!target.legacy.category_id && !values.categoryId) return null;
     return {
       route: "recurrences/convert",
       body: {
@@ -33,8 +34,10 @@ export function formRequest(
         frequency: rule.frequency,
         every: rule.every,
         start_date: values.startDate,
+        ...(!target.legacy.category_id ? { category_id: values.categoryId } : {}),
       },
     };
+  }
   const base = fixedPayload(values, { date: minDate, eventId: "" });
   if (!base) return null;
   const s = target.suggestion;

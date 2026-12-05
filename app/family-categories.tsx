@@ -68,17 +68,19 @@ export function CategoryIcon({ name }: { name: string }) {
 }
 export function CategoryPicker({
   categories,
+  preferred,
   value,
   required = false,
 }: {
   categories: { id: string; name: string }[];
+  preferred?: { id: string; name: string }[];
   value?: string | null;
   required?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const shown = expanded
     ? categories
-    : categories.filter((c, i) => i < 8 || c.id === value);
+    : categories.filter((c, i) => (preferred ? preferred.some((item) => item.id === c.id) : i < 8) || c.id === value);
   return (
     <fieldset className="m-0 flex flex-col gap-2.5 border-0 p-0">
       <legend className="mb-1 text-sm font-medium text-ink">
@@ -120,7 +122,7 @@ export function CategoryPicker({
           </label>
         ))}
       </div>
-      {!expanded && categories.length > 8 && (
+      {!expanded && shown.length < categories.length && (
         <Button
           variant="quiet"
           size="sm"

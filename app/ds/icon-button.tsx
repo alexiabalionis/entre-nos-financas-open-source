@@ -18,7 +18,7 @@ export function IconButton({
   label: string;
   onClick: () => void;
   disabled?: boolean;
-  size?: "sm" | "md";
+  size?: "sm" | "md" | "lg";
   pressed?: boolean;
 }) {
   return (
@@ -26,7 +26,7 @@ export function IconButton({
       type="button"
       className={cx(
         "ds-iconbtn ui-icon-btn inline-flex shrink-0 items-center justify-center rounded-full border border-transparent transition-colors duration-150 cursor-pointer active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-canvas",
-        size === "sm" ? "is-sm size-8.5" : "size-10 [@media(pointer:coarse)]:size-11",
+        size === "sm" ? "is-sm size-8.5" : size === "lg" ? "size-11" : "size-10 [@media(pointer:coarse)]:size-11",
         pressed
           ? "bg-accent-soft text-accent-ink border-accent/20"
           : "bg-transparent text-muted hover:bg-surface-2 hover:text-ink",
