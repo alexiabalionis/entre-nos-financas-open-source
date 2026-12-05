@@ -27,7 +27,7 @@ export type Movement = {
   source?: "import" | "bank";
   blocked?: boolean;
   // Nome do cartão quando a linha é uma compra de cartão de crédito; a timeline
-  // mostra como um rótulo pequeno (ex.: "· PERSONNALITE BLACK"). A compra
+  // mostra como um rótulo pequeno (ex.: "· CARTÃO EXEMPLO"). A compra
   // aparece na data da compra; o impacto no orçamento é no vencimento da fatura
   // (calculado no servidor), não aqui.
   cardLabel?: string;
