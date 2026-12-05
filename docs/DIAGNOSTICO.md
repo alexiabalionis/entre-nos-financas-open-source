@@ -24,3 +24,12 @@ Base `1514c475` do fork da Alexia, em 5 de dezembro de 2026. A leitura usa os qu
 - O Repowise pontuou quatro arquivos em uma cópia somente do código versionado, em modo offline e com configuração automática de editores desativada. A pontuação mede estrutura. O histórico local curto e a falta de um relatório de cobertura limitam conclusões sobre churn e linhas sem teste.
 - Os testes atuais da projeção cobrem repetição de fatura e valores iguais fora da janela. As reproduções acima acrescentam a colisão dentro da janela e o efeito de uma compra bancária sobre o comprometimento de uma conta recorrente. A versão da SPEC já registra a divergência D5.
 - A auditoria do lockfile sinalizou três dependências transitivas de desenvolvimento já presentes. A execução com `--omit=dev` retornou zero alertas.
+
+| PR | Testes JavaScript aprovados | Outras verificações |
+| --- | ---: | --- |
+| [#19 · SEC-01](https://github.com/alexiabalionis/entre-nos-financas-open-source/pull/19) | 1.202 | Lint, código público, typecheck, build, artefatos, HTTP e 27 testes Python passaram. Build e HTTP foram retomados com as dependências instaladas na própria worktree. |
+| [#21 · CORE-02/03](https://github.com/alexiabalionis/entre-nos-financas-open-source/pull/21) | 1.205 | Lint, código público, typecheck, build, artefatos, HTTP e 27 testes Python passaram. |
+| [#22 · CORE-05](https://github.com/alexiabalionis/entre-nos-financas-open-source/pull/22) | 1.206 | Lint, código público, typecheck, build, artefatos, HTTP e 27 testes Python passaram. |
+| [#23 · CORE-04](https://github.com/alexiabalionis/entre-nos-financas-open-source/pull/23) | 1.202 | Lint, código público, typecheck, build, artefatos, HTTP e 27 testes Python passaram. A asserção adicional do Copiloto foi executada separadamente na versão final. |
+
+O `npm run security:check` termina com código diferente de zero por causa do `npm audit` completo. Os quatro PRs usam o lockfile da base e os alertas agrupam-se em `cross-spawn`, `minimatch` e `tar` no conjunto de desenvolvimento.
