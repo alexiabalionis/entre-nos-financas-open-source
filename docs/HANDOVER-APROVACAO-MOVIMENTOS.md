@@ -1,6 +1,6 @@
 # Handover — Aprovação de movimentos do banco em Mês/Movimentos
 
-Data: 2026-11-07 · Autoria: Aléxia + Kiro
+Data: 2026-11-07 · Autoria: equipe do projeto
 Para: próximo agente que continuar esta feature.
 
 Este documento é auto-suficiente. NÃO delega leitura das fontes: traz o estado

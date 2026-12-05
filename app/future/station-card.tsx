@@ -2,11 +2,12 @@
 import { useId, useState } from "react";
 import { monthLong } from "../../src/domain/future-months.ts";
 import { formatCents, maskMoney, toReais } from "../lib/cents.ts";
-import { CalcList, DisclosureButton, Icon } from "../ds/index.ts";
+import { CalcList, DisclosureButton, EquationBar, Icon } from "../ds/index.ts";
 import { Callout } from "../ds/callout.tsx";
 import { Collapse } from "../ds/collapse.tsx";
 import { cx } from "../ds/shared.ts";
 import { useFutureContext } from "./future-context.tsx";
+import { monthFlowAndStock } from "./flow-stock-model.ts";
 import { cashTimeline, milestonesByMonth, monthCalc } from "./view-model.ts";
 
 const ahead = (n: number) =>
@@ -21,6 +22,7 @@ export function StationCard({ index }: { index: number }) {
   const row = result?.rows[index];
   if (!result || !input || !row) return null;
   const calc = monthCalc(input, result, index);
+  const eq = monthFlowAndStock(input, result, index, f.hidden);
   const marks =
     milestonesByMonth(input, result, Math.min(f.months, result.rows.length)).get(
       index,
@@ -158,6 +160,13 @@ export function StationCard({ index }: { index: number }) {
           </p>
         )}
       </section>
+
+      {eq ? (
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <EquationBar title="Fluxo do mês" terms={eq.flow} />
+          <EquationBar title="Saldo em conta" terms={eq.stock} />
+        </div>
+      ) : null}
 
       <CalcList
         lines={calc.lines}

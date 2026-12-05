@@ -18,6 +18,10 @@ export { LaneTracks } from "./lane-tracks.tsx";
 export type { Lane } from "./lane-tracks.tsx";
 export { CalcList } from "./calc-list.tsx";
 export type { CalcLine } from "./calc-list.tsx";
+export { ReceiptList } from "./receipt-list.tsx";
+export type { ReceiptItem, ReceiptBadgeTone } from "./receipt-list.tsx";
+export { EquationBar } from "./equation-bar.tsx";
+export type { EquationTerm, EquationTone } from "./equation-bar.tsx";
 export { DiffList } from "./diff-list.tsx";
 export type { DiffRow } from "./diff-list.tsx";
 export { DraftBar } from "./draft-bar.tsx";
@@ -48,3 +52,12 @@ export {
   type TopicHubProps,
   type TopicHubTone,
 } from "./topic-hub.tsx";
+export { SankeyChart, type SankeyChartProps } from "./sankey-chart.tsx";
+export {
+  buildSankeyLayout,
+  type SankeyLayoutResult,
+  type SankeyLinkInput,
+  type SankeyLinkLayout,
+  type SankeyNodeInput,
+  type SankeyNodeLayout,
+} from "./sankey-model.ts";

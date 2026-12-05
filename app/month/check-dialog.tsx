@@ -45,6 +45,11 @@ function CheckForm({ selected, hidden, action, onClose, onSaved }: CheckFormProp
   const [amount, setAmount] = useState(defaultAmount === null ? "" : plainMoney(defaultAmount));
   const [status, setStatus] = useState<PlanPaymentStatus>(selected.status === "done" ? "open" : "done");
   const balanceId = useId();
+  const linked = selected.linked ?? null;
+  const options = [
+    ...(linked ? [linked] : []),
+    ...selected.candidates.filter((e) => e.id !== linked?.id),
+  ];
   const planned = selected.planned_cents === null ? null : BigInt(selected.planned_cents);
   const hasPlannedAmount = planned !== null && planned > 0n;
   const isIncome = selected.purpose === "income";
@@ -121,13 +126,13 @@ function CheckForm({ selected, hidden, action, onClose, onSaved }: CheckFormProp
           defaultValue={selected.paid_date ?? today()}
         />
       </label>
-      {selected.candidates.length > 0 && (
+      {options.length > 0 && (
         <>
           <label>
             Vincular a movimento do Extrato
             <Select name="event_id" defaultValue={selected.event_id ?? ""}>
               <option value="">Apenas marcar no plano (sem vincular)</option>
-              {selected.candidates.map((e) => (
+              {options.map((e) => (
                 <option key={e.id} value={e.id}>
                   {brDate(e.transaction_date)} · {e.name.slice(0, 75)}
                 </option>

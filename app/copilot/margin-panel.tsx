@@ -12,11 +12,13 @@ export function MarginPanel({
   money,
   reader,
   write,
+  hideHeader = false,
 }: {
   copilot: CopilotWire;
   money: Money;
   reader: boolean;
   write: (w: CopilotWrite) => Promise<void>;
+  hideHeader?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
@@ -45,7 +47,11 @@ export function MarginPanel({
   };
 
   return (
-    <Panel title="Margem de segurança" meta={money(margin)} className="mb-0">
+    <Panel
+      title={hideHeader ? undefined : "Margem de segurança"}
+      meta={hideHeader ? undefined : money(margin)}
+      className="mb-0"
+    >
       <p className="ds-caption">
         O mínimo que fica na conta até o salário, para imprevistos. Não é para
         gastar e não é reserva.

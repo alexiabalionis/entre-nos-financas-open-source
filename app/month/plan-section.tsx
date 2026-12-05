@@ -1,7 +1,9 @@
 "use client";
 import type { Data, MonthItem } from "../hooks/use-month-data.ts";
+import type { Action } from "../hooks/use-action.ts";
 import type { Currency } from "../../src/domain/finance.ts";
 import { Panel } from "../ds/panel.tsx";
+import type { IncomeReceipt } from "./income-receipts.tsx";
 import { PlanGroup } from "./plan-group.tsx";
 import { PLAN_GROUPS, type PlanGroupId } from "./plan-model.ts";
 
@@ -18,6 +20,11 @@ export function PlanSection({
   today,
   busy,
   reader,
+  incomeReceipts = [],
+  action,
+  onOpenRules,
+  onOpenMonth,
+  onReload,
   onCheck,
   onOpenItem,
   onAddGroup,
@@ -30,6 +37,11 @@ export function PlanSection({
   today: string;
   busy: boolean;
   reader: boolean;
+  incomeReceipts?: IncomeReceipt[];
+  action?: Action;
+  onOpenRules?: () => void;
+  onOpenMonth?: (month: string) => void;
+  onReload?: () => Promise<void>;
   onCheck: (item: MonthItem) => void;
   onOpenItem: (item: MonthItem) => void;
   onAddGroup: (groupId: PlanGroupId) => void;
@@ -53,6 +65,11 @@ export function PlanSection({
             today={today}
             busy={busy}
             reader={reader}
+            incomeReceipts={group.id === "income" ? incomeReceipts : undefined}
+            action={group.id === "income" ? action : undefined}
+            onOpenRules={group.id === "income" ? onOpenRules : undefined}
+            onOpenMonth={group.id === "income" ? onOpenMonth : undefined}
+            onReload={group.id === "income" ? onReload : undefined}
             onCheck={onCheck}
             onOpenItem={onOpenItem}
             onAdd={() => onAddGroup(group.id)}

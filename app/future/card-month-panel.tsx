@@ -6,7 +6,8 @@ import { cx } from "../ds/shared.ts";
 import { toReais } from "../lib/cents.ts";
 import { monthShort } from "../../src/domain/future-months.ts";
 import { useFutureContext } from "./future-context.tsx";
-import { billChange, cardMonthLines, cardShare } from "./view-model.ts";
+import { billChange, cardShare } from "./view-model.ts";
+import { tagCardLines } from "./provenance.ts";
 
 /**
  * Detalhe da fatura de um mês: valor e variação sobre o mês anterior sempre à
@@ -44,7 +45,7 @@ export function CardMonthPanel({ index }: { index: number }) {
       </DisclosureButton>
       <Collapse id={id} open={open}>
         <div className="fut-card-month-body">
-          <CalcList lines={cardMonthLines(result, index)} hidden={f.hidden} />
+          <CalcList lines={tagCardLines(result, index)} hidden={f.hidden} />
           <p className="fut-card-month-share">{cardShare(result, index, f.hidden)}</p>
         </div>
       </Collapse>

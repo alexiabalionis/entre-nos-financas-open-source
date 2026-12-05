@@ -7,8 +7,16 @@ import { amountInput } from "./money.ts";
 import { parseAmount, validateName, type Goal } from "./model.ts";
 import type { Money } from "./money.ts";
 
-export type GoalDraft = { name: string; target: string; deadline: string };
-const EMPTY: GoalDraft = { name: "", target: "", deadline: "" };
+export type GoalLocationValue = "same_account" | "elsewhere";
+export type GoalDraft = {
+  name: string;
+  target: string;
+  deadline: string;
+  location: GoalLocationValue | null;
+};
+const EMPTY: GoalDraft = { name: "", target: "", deadline: "", location: null };
+const asLocation = (v: string | null): GoalLocationValue | null =>
+  v === "same_account" || v === "elsewhere" ? v : null;
 
 export function useGoalForm({
   money,
@@ -35,6 +43,7 @@ export function useGoalForm({
       name: goal.name,
       target: amountInput(BigInt(goal.target_cents)),
       deadline: goal.deadline_month ? goal.deadline_month.slice(0, 7) : "",
+      location: asLocation(goal.location),
     });
     setShowErrors(false);
     setError("");
@@ -62,14 +71,30 @@ export function useGoalForm({
       if (editing === "new") {
         await write({ kind: "goal_create", name, target, deadline_month });
       } else if (editing) {
-        await write({
-          kind: "goal_update",
-          goal_id: editing.id,
-          version: editing.version,
-          name,
-          target,
-          deadline_month,
-        });
+        const metaChanged =
+          name !== editing.name ||
+          target !== amountInput(BigInt(editing.target_cents)) ||
+          deadline_month !== (editing.deadline_month ? editing.deadline_month.slice(0, 7) : null);
+        const locationChanged =
+          draft.location !== null && draft.location !== editing.location;
+        if (metaChanged || !locationChanged) {
+          await write({
+            kind: "goal_update",
+            goal_id: editing.id,
+            version: editing.version,
+            name,
+            target,
+            deadline_month,
+          });
+        }
+        if (locationChanged && draft.location) {
+          await write({
+            kind: "location",
+            goal_id: editing.id,
+            location: draft.location,
+            version: metaChanged ? editing.version + 1 : editing.version,
+          });
+        }
       }
       close();
     } catch (e) {

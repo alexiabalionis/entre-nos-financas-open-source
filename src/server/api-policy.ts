@@ -52,6 +52,7 @@ export const writes: ReadonlySet<string> = new Set([
   "cards/cycle",
   "banks/analyze",
   "income/rule",
+  "income/match",
   "banks/credentials",
   "banks/connect",
   "banks/renew",

@@ -1,7 +1,7 @@
 "use client";
 import { AnimatedMoney } from "./animated-money.tsx";
 import { formatReais } from "../lib/cents.ts";
-import { cx } from "./shared";
+import { cx, softBadgeTone } from "./shared";
 import type { CalcLine } from "./types.ts";
 
 export type { CalcLine } from "./types.ts";
@@ -42,6 +42,16 @@ export function CalcList({
             <span className="ds-calc-label">
               {l.label}
               {l.estimate ? <span className="sr-only"> (estimado)</span> : null}
+              {l.badge ? (
+                <span
+                  className={cx(
+                    "ml-1.5 inline-flex items-center rounded-full px-1.5 py-0.5 align-middle text-[10px] font-medium leading-tight",
+                    softBadgeTone[l.badge.tone],
+                  )}
+                >
+                  {l.badge.label}
+                </span>
+              ) : null}
               {l.note ? <small>{l.note}</small> : null}
             </span>
           </dt>

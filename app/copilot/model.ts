@@ -258,3 +258,21 @@ export function parseAmount(
     };
   return { ok: true, value, cents: parsed };
 }
+
+// Ritmo mensal necessário para atingir a meta até o prazo.
+export function requiredMonthlyPace(
+  goal: Goal,
+  today: string,
+): { monthly: bigint; months: number } | null {
+  if (goal.status !== "active" || !goal.deadline_month || reached(goal))
+    return null;
+  const left = remaining(goal);
+  if (left <= 0n) return null;
+  const months = Math.max(
+    1,
+    monthsBetween(monthOf(today), monthOf(goal.deadline_month)),
+  );
+  const monthly = (left + BigInt(months) - 1n) / BigInt(months);
+  return { monthly, months };
+}
+

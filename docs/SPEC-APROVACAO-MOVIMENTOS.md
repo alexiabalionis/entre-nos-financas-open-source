@@ -6,7 +6,7 @@ aprovação de fatura, Forma 2): ciclo pré-preenchido, projeção na aba Futuro
 resumo no Mês, compra conta por categoria no vencimento, divergência explicada,
 selo do cartão na timeline, sinalização de cartão sem ciclo. Gate limpo. Falta
 validar end-to-end na tela com os dados reais.
-Autoria: Aléxia + Kiro
+Autoria: equipe do projeto
 Data: 2026-11-07
 
 ## Por que isso existe (motivação de negócio)
@@ -185,7 +185,7 @@ só expõe o que a função já permite. Zero caminho novo de escrita.
   cartão, as faturas em aberto e futuras com total previsto (soma das compras
   agrupadas + `bank_card_bills.total_cents` quando lido), data de vencimento, e
   marca de "provisório" para compras ainda `PENDING`.
-- **SEM aprovação de fatura (revisto 2026-11-07, decisão da Aléxia).** A fatura
+- **SEM aprovação de fatura (revisto 2026-11-07, decisão de produto).** A fatura
   já é um fato do banco; não existe passo de "aprovar fatura". O cartão sai da
   fila de "a conferir". Cada compra da fatura **pesa no mês do vencimento
   automaticamente, na sua categoria** (Mundo B, decisão 7).
@@ -211,7 +211,7 @@ com sua categoria).
    confirmação.** Uma compra parcelada (`installment_number`/`total_installments`
    do `card_meta`) aparece no mês de vencimento da fatura correspondente, para
    dar visibilidade do comprometimento futuro. Confirmado no dado real
-   (2026-11-07): o cartão da Aléxia é **Padrão A** da Pluggy (posta todas as
+   (2026-11-07): o cartão usado nos testes é **Padrão A** da Pluggy (posta todas as
    parcelas de uma vez, cada uma com a data do mês de vencimento), então as
    parcelas futuras JÁ existem como `bank_transactions` com data futura — a
    projeção não é estimativa cega, é agrupamento de dado real pelo ciclo. Elas
@@ -261,7 +261,7 @@ com sua categoria).
    `bill_id`, sem bills), a projeção cobre só o ciclo do mês corrente (AC3.1),
    não inventa meses.
 7. **Mundo B: cada COMPRA conta na sua categoria; o PAGAMENTO da fatura é
-   neutro (fechado 2026-11-07, revisto após decisão da Aléxia).** O orçamento
+   neutro (fechado 2026-11-07, revisto após decisão de produto).** O orçamento
    por categoria deve enxergar cada compra de cartão — então cada compra é um
    gasto real (`card_purchase`), na sua categoria, pesando no **mês de
    vencimento** da fatura que a contém (decisão 1 / eixo de competência, decisão
@@ -272,7 +272,7 @@ com sua categoria).
    `src/domain/finance.ts`, `economicEffect` conta `card_purchase` como
    `expense` e trata `card_payment` como neutro (`{income:0, expense:0}`),
    pareado cartão↔conta. Logo, o consumo conta uma vez (na compra/categoria) e o
-   pagamento só move dinheiro pra quitar, sem duplicar. Motivação: a Aléxia quer
+   pagamento só move dinheiro pra quitar, sem duplicar. Motivação: quem usa quer
    o orçamento por categoria vendo o cartão; só não pode contar o mesmo dinheiro
    duas vezes.
 8. **NUNCA zerar/anular o valor de uma compra.** O valor é o fato (R$ 320 no

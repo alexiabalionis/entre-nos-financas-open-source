@@ -33,6 +33,14 @@ export const badgeTone: Record<Tone, string> = {
   accent: "badge-accent",
   neutral: "",
 };
+/** Selo suave (fundo tonal + texto), com tokens --ui-*. Usado por selos de origem. */
+export const softBadgeTone: Record<Tone, string> = {
+  ok: "bg-ok-bg text-ok",
+  accent: "bg-accent-soft text-accent-ink",
+  neutral: "bg-surface-2 text-muted",
+  warn: "bg-warn-bg text-warn",
+  danger: "bg-danger-bg text-danger",
+};
 /** Badge sólido: neutral cai em badge-neutral. */
 export const solidTone: Record<Tone, string> = { ...badgeTone, neutral: "badge-neutral" };
 export const alertTone: Record<Tone, string> = {

@@ -79,6 +79,8 @@ export function StackedBars({
       window.removeEventListener("resize", close);
     };
   }, [active, ref]);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
   const n = columns.length;
   const L = layers.length;
   const base = height - BASE_GAP;
@@ -89,6 +91,20 @@ export function StackedBars({
   const geo = barGeometry({ values: shown, ghost, width: w, height, top: TOP, bottom: base, minColumnWidth, max: target.max });
   const { width: W, col, barW } = target;
   const k = (base - TOP) / target.max;
+
+  // Pista de rolagem horizontal (24 meses): começa false (SSR = cliente) e só
+  // é medida depois da montagem, ao rolar e quando a largura/colunas mudam.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => {
+      setCanScrollLeft(el.scrollLeft > 4);
+      setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    return () => el.removeEventListener("scroll", update);
+  }, [ref, W, w, n]);
 
   const used = usedLayers(values, L);
   const hasGhost = (ghost ?? []).some((g) => g !== null && g !== undefined);
@@ -108,103 +124,110 @@ export function StackedBars({
 
   return (
     <div className="ds-reset ds-bars">
-      <div ref={ref} className="ds-bars-scroll" role="group" aria-label={label}>
-        <svg width={W} height={height} viewBox={`0 0 ${W} ${height}`} aria-hidden>
-          <defs>
-            {layers.map((l, j) =>
-              l.estimate ? (
-                <pattern key={l.key} id={`${uid}-est-${j}`} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                  <rect width="5" height="5" style={{ fill: l.color }} />
-                  <line x1="0" y1="0" x2="0" y2="5" className="ds-bars-hatch" />
-                </pattern>
-              ) : null,
-            )}
-          </defs>
-          <rect className="ds-bars-sel" x={0} y={0} width={col} height={height} style={{ transform: `translateX(${sel * col}px)` }} />
-          {Array.from({ length: n }, (_, c) => {
-            const cx = (c + 0.5) * col;
-            const total = geo.totals[c];
-            const g = ghost?.[c];
-            return (
-              <g key={c} className="ds-bars-col" data-sel={c === sel || undefined}>
-                {geo.rects
-                  .filter((r) => r.col === c)
-                  .map((r) => {
-                    const tip = tooltips?.[c]?.[r.layer];
-                    const isActive = active?.col === c && active?.layer === r.layer;
-                    // Sempre abre (nunca fecha no próprio toque): um tap no celular
-                    // dispara mouseenter+click em sequência, e um toggle fecharia
-                    // o balão que acabou de abrir. Fecha só ao tocar fora, ou (no
-                    // mouse) ao sair do pedaço.
-                    const open = (e: { currentTarget: SVGRectElement }) => {
-                      const b = e.currentTarget.getBoundingClientRect();
-                      setActive({ col: c, layer: r.layer, x: b.left + b.width / 2, y: b.top });
-                    };
-                    return (
-                      <rect
-                        key={layers[r.layer].key}
-                        x={r.x}
-                        y={r.y}
-                        width={r.w}
-                        height={Math.max(0, r.h - 1)}
-                        rx={2}
-                        className={tip ? "ds-bars-piece" : undefined}
-                        data-active={isActive || undefined}
-                        style={{ fill: layers[r.layer].estimate ? `url(#${uid}-est-${r.layer})` : layers[r.layer].color }}
-                        onMouseEnter={tip ? open : undefined}
-                        onMouseLeave={tip ? () => setActive((a) => (a?.col === c && a?.layer === r.layer ? null : a)) : undefined}
-                        onClick={
-                          tip
-                            ? (e) => {
-                                e.stopPropagation();
-                                open(e);
-                              }
-                            : undefined
-                        }
-                      />
-                    );
-                  })}
-                {g !== null && g !== undefined && Math.round(g) !== Math.round(values[c].reduce((a, x) => a + x, 0)) ? (
-                  <rect className="ds-bars-ghost" x={cx - barW / 2 - 3} y={base - g * k} width={barW + 6} height={g * k} rx={3} />
-                ) : null}
-                {c === sel || n <= 12 || formatShortTotal ? (
-                  <text
-                    className={c === sel || n <= 12 ? "ds-bars-total" : "ds-bars-total is-short"}
-                    x={cx}
-                    y={base - total * k - 7}
-                    textAnchor="middle"
-                  >
-                    {c === sel || n <= 12 ? formatTotal(total) : formatShortTotal!(total)}
-                  </text>
-                ) : null}
-              </g>
-            );
-          })}
-          <line className="ds-bars-base" x1={0} x2={W} y1={base} y2={base} />
-        </svg>
-        {tipPoint && activeTip
-          ? createPortal(
-              <div className="ds-bars-tip" style={{ left: tipPoint.left, top: tipPoint.top }} role="tooltip">
-                {activeTip}
-              </div>,
-              document.body,
-            )
-          : null}
-        <div className="ds-bars-x" style={{ width: W }}>
-          {columns.map((c, i) => (
-            <button
-              key={i}
-              type="button"
-              style={{ width: col }}
-              aria-pressed={i === sel}
-              aria-label={columnLabels[i]}
-              onClick={() => onSelect(i)}
-            >
-              <span>{n > 12 && i % 2 === 1 && i !== sel ? "" : c}</span>
-              {footnotes?.[i] ? <small>{footnotes[i]}</small> : null}
-            </button>
-          ))}
+      <div className="ds-bars-scroll-wrap" data-fade-left={canScrollLeft || undefined} data-fade-right={canScrollRight || undefined}>
+        <div ref={ref} className="ds-bars-scroll" role="group" aria-label={label}>
+          <svg width={W} height={height} viewBox={`0 0 ${W} ${height}`} aria-hidden>
+            <defs>
+              {layers.map((l, j) =>
+                l.estimate ? (
+                  <pattern key={l.key} id={`${uid}-est-${j}`} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                    <rect width="5" height="5" style={{ fill: l.color }} />
+                    <line x1="0" y1="0" x2="0" y2="5" className="ds-bars-hatch" />
+                  </pattern>
+                ) : null,
+              )}
+            </defs>
+            <rect className="ds-bars-sel" x={0} y={0} width={col} height={height} style={{ transform: `translateX(${sel * col}px)` }} />
+            {Array.from({ length: n }, (_, c) => {
+              const cx = (c + 0.5) * col;
+              const total = geo.totals[c];
+              const g = ghost?.[c];
+              return (
+                <g key={c} className="ds-bars-col" data-sel={c === sel || undefined}>
+                  {geo.rects
+                    .filter((r) => r.col === c)
+                    .map((r) => {
+                      const tip = tooltips?.[c]?.[r.layer];
+                      const isActive = active?.col === c && active?.layer === r.layer;
+                      // Sempre abre (nunca fecha no próprio toque): um tap no celular
+                      // dispara mouseenter+click em sequência, e um toggle fecharia
+                      // o balão que acabou de abrir. Fecha só ao tocar fora, ou (no
+                      // mouse) ao sair do pedaço.
+                      const open = (e: { currentTarget: SVGRectElement }) => {
+                        const b = e.currentTarget.getBoundingClientRect();
+                        setActive({ col: c, layer: r.layer, x: b.left + b.width / 2, y: b.top });
+                      };
+                      return (
+                        <rect
+                          key={layers[r.layer].key}
+                          x={r.x}
+                          y={r.y}
+                          width={r.w}
+                          height={Math.max(0, r.h - 1)}
+                          rx={2}
+                          className={tip ? "ds-bars-piece" : undefined}
+                          data-active={isActive || undefined}
+                          style={{ fill: layers[r.layer].estimate ? `url(#${uid}-est-${r.layer})` : layers[r.layer].color }}
+                          onMouseEnter={tip ? open : undefined}
+                          onMouseLeave={tip ? () => setActive((a) => (a?.col === c && a?.layer === r.layer ? null : a)) : undefined}
+                          onClick={
+                            tip
+                              ? (e) => {
+                                  e.stopPropagation();
+                                  open(e);
+                                }
+                              : undefined
+                          }
+                        />
+                      );
+                    })}
+                  {g !== null && g !== undefined && Math.round(g) !== Math.round(values[c].reduce((a, x) => a + x, 0)) ? (
+                    <rect className="ds-bars-ghost" x={cx - barW / 2 - 3} y={base - g * k} width={barW + 6} height={g * k} rx={3} />
+                  ) : null}
+                  {c === sel || n <= 12 || formatShortTotal ? (
+                    <text
+                      className={c === sel || n <= 12 ? "ds-bars-total" : "ds-bars-total is-short"}
+                      x={cx}
+                      y={base - total * k - 7}
+                      textAnchor="middle"
+                    >
+                      {c === sel || n <= 12 ? formatTotal(total) : formatShortTotal!(total)}
+                    </text>
+                  ) : null}
+                </g>
+              );
+            })}
+            <line className="ds-bars-base" x1={0} x2={W} y1={base} y2={base} />
+          </svg>
+          {tipPoint && activeTip
+            ? createPortal(
+                <div className="ds-bars-tip" style={{ left: tipPoint.left, top: tipPoint.top }} role="tooltip">
+                  {activeTip}
+                </div>,
+                document.body,
+              )
+            : null}
+          <div className="ds-bars-x" style={{ width: W }}>
+            {columns.map((c, i) => (
+              <button
+                key={i}
+                type="button"
+                style={{ width: col }}
+                aria-pressed={i === sel}
+                aria-label={columnLabels[i]}
+                onClick={() => onSelect(i)}
+              >
+                <span>{n > 12 && i % 2 === 1 && i !== sel ? "" : c}</span>
+                {footnotes?.[i] ? <small>{footnotes[i]}</small> : null}
+              </button>
+            ))}
+          </div>
         </div>
+        {canScrollLeft || canScrollRight ? (
+          <p className="ds-bars-scroll-hint">
+            Deslize para o lado para ver todos os {n} meses <span aria-hidden>→</span>
+          </p>
+        ) : null}
       </div>
       <ul className="ds-bars-legend" aria-label="Legenda">
         {(legend ?? layers.filter((_, j) => used[j])).map((l) => (

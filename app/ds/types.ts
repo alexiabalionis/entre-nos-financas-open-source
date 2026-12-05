@@ -38,6 +38,7 @@ export type CalcLine = {
   op?: "+" | "−" | "="; // símbolo à esquerda (opcional)
   estimate?: boolean; // marca "estimativa"
   highlight?: boolean; // ex.: item simulado
+  badge?: { label: string; tone: Tone }; // selo de origem (ex.: Confirmado, Previsto)
   nested?: boolean; // detalhe da linha de cima: recuado, sem operador e fora da soma
 };
 
