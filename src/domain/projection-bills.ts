@@ -232,6 +232,8 @@ export function attachSettledBillPayments(input: {
       if (delta < -15 || delta > 10) continue;
 
       const pTokens = descTokensById.get(p.id)!;
+      if (p.counterAccountId !== null && p.counterAccountId !== bill.card) continue;
+
       const tier =
         p.counterAccountId === bill.card
           ? 1
@@ -261,12 +263,14 @@ export function attachSettledBillPayments(input: {
     const p = best.payment;
     used.add(p.id);
     const pDate = dateOnly(p.date);
+    const rawId = p.id.replace(/^ev:/, "");
     if (
       bill.payments.some(
         (existing) =>
-          existing.covered &&
-          dateOnly(existing.date) === pDate &&
-          existing.cents === p.cents,
+          existing.id === rawId ||
+          (existing.covered &&
+            existing.cents === p.cents &&
+            Math.abs(diffDays(dateOnly(existing.date), pDate)) <= 3),
       )
     ) {
       continue;
