@@ -7,6 +7,7 @@ import { MANUAL_INCOME_NOTE } from "../src/domain/income-detection.ts";
 import {
   attachSettledBillPayments,
   reconcileBill,
+  type BillPayment,
 } from "../src/domain/projection-bills.ts";
 import { confirmIncomeMatch } from "../src/server/income-sync.ts";
 import { createManualEvent } from "../src/server/manual.ts";
@@ -686,6 +687,89 @@ test("12. cashCard mostra o nome da próxima entrada no contador do topo", async
   const card = cashCard(view, "BRL", false)!;
   assert.equal(card.eyebrow, "Até 17/12");
   assert.equal(card.caption, "Faltam 20 dias para 13º salário (2ª parcela)");
+});
+
+const settledBill = (card: string, due: string, bankTotal: bigint, payments: BillPayment[] = []) => ({
+  card,
+  dueMonth: due.slice(0, 7),
+  due,
+  bankTotal,
+  bankClosed: true,
+  needsReview: false,
+  manual: null,
+  estimate: 0n,
+  payments,
+});
+
+const coveredOf = (bill: { payments: BillPayment[] }) =>
+  bill.payments.filter((p) => p.covered).reduce((sum, p) => sum + p.cents, 0n);
+
+const bankPartial: BillPayment = {
+  id: "bank:X:p1",
+  cents: 30000n,
+  date: "2026-11-18",
+  covered: true,
+};
+
+test("11. pagamento com contraparte de outro cartão não abate a fatura errada", () => {
+  const out = attachSettledBillPayments({
+    today: "2026-11-25",
+    cardNames: new Map([
+      ["X", "Roxo Platinum"],
+      ["Y", "Azul Gold"],
+    ]),
+    bills: [
+      settledBill("Y", "2026-11-18", 50000n),
+      settledBill("X", "2026-11-20", 50000n),
+    ],
+    payments: [
+      {
+        id: "ev:1",
+        date: "2026-11-19",
+        cents: 50000n,
+        description: "Pagamento de fatura",
+        counterAccountId: "X",
+      },
+    ],
+  });
+  assert.equal(coveredOf(out.find((b) => b.card === "X")!), 50000n);
+  assert.equal(coveredOf(out.find((b) => b.card === "Y")!), 0n);
+});
+
+test("12. pagamento do extrato com data diferente do registro do banco não conta em dobro", () => {
+  const out = attachSettledBillPayments({
+    today: "2026-11-25",
+    cardNames: new Map([["X", "Roxo Platinum"]]),
+    bills: [settledBill("X", "2026-11-20", 100000n, [{ ...bankPartial }])],
+    payments: [
+      {
+        id: "bt:9",
+        date: "2026-11-17",
+        cents: 30000n,
+        description: "Pagamento fatura cartao Roxo",
+        counterAccountId: null,
+      },
+    ],
+  });
+  assert.equal(coveredOf(out[0]!), 30000n);
+});
+
+test("13. segundo pagamento parcial distinto continua sendo somado", () => {
+  const out = attachSettledBillPayments({
+    today: "2026-11-25",
+    cardNames: new Map([["X", "Roxo Platinum"]]),
+    bills: [settledBill("X", "2026-11-20", 100000n, [{ ...bankPartial }])],
+    payments: [
+      {
+        id: "bt:10",
+        date: "2026-11-19",
+        cents: 20000n,
+        description: "Pagamento fatura cartao Roxo",
+        counterAccountId: null,
+      },
+    ],
+  });
+  assert.equal(coveredOf(out[0]!), 50000n);
 });
 
 
